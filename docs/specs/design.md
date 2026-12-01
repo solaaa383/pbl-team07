@@ -1,6 +1,6 @@
 # 設計書: ジェスチャー記憶ゲーム
 
-- バージョン: v0.2
+- バージョン: v0.3
 - 対応する要求仕様書: docs/specs/requirements.md v1.0
 
 ## 1. 全体構成（モジュール構成図）
@@ -9,11 +9,11 @@
 
 ```mermaid
 flowchart LR
-    CAM["src/camera.py<br/>カメラ入力<br/>担当者: "]
-    REC["src/gesture_recognizer.py<br/>ジェスチャー認識<br/>担当者: "]
-    LOG["src/game_logic.py<br/>ゲーム進行・判定<br/>担当者: "]
-    GUI["src/gui.py<br/>GUI表示・キー入力<br/>担当者: "]
-    MAIN["src/main.py<br/>アプリ統合・制御ループ<br/>担当者: "]
+    CAM["src/camera.py<br/>カメラ入力<br/>担当者: 牧平"]
+    REC["src/gesture_recognizer.py<br/>ジェスチャー認識<br/>担当者: 牧平"]
+    LOG["src/game_logic.py<br/>ゲーム進行・判定<br/>担当者: 桑内"]
+    GUI["src/gui.py<br/>GUI表示・キー入力<br/>担当者: 太田"]
+    MAIN["src/main.py<br/>アプリ統合・制御ループ<br/>担当者: 太田"]
 
     CAM -- "BGR画像 (np.ndarray)" --> MAIN
     MAIN -- "BGR画像" --> REC
@@ -24,11 +24,11 @@ flowchart LR
     GUI -- "Enter / Q イベント" --> MAIN
 ```
 
-- `src/camera.py`（担当者: ）: OpenCV による Web カメラの初期化・フレーム取得・解放を行う。
-- `src/gesture_recognizer.py`（担当者: ）: MediaPipe Hands を用いて手のランドマークを抽出し、複数手追跡と6種ジェスチャー判定を行う。
-- `src/game_logic.py`（担当者: ）: お題の生成・追加、ポーズ維持（0.5秒）・受付停止（0.5秒）の判定、正誤判定、制限時間・スコア・状態遷移を管理する。
-- `src/gui.py`（担当者: ）: PyQt5 による画面部品の描画、お題 PNG 画像の読み込み、キーボードイベント（Enter / Q）の受け付けを行う。
-- `src/main.py`（担当者: ）: 各モジュールを結合し、`QTimer` による周期更新ループとアプリ起動・終了制御を行う。
+- `src/camera.py`（担当者: 牧平）: OpenCV による Web カメラの初期化・フレーム取得・解放を行う。
+- `src/gesture_recognizer.py`（担当者: 牧平）: MediaPipe Hands を用いて手のランドマークを抽出し、複数手追跡と6種ジェスチャー判定を行う。
+- `src/game_logic.py`（担当者: 桑内）: お題の生成・追加、ポーズ維持（0.5秒）・受付停止（0.5秒）の判定、正誤判定、制限時間・スコア・状態遷移を管理する。
+- `src/gui.py`（担当者: 太田）: PyQt5 による画面部品の描画、お題 PNG 画像の読み込み、キーボードイベント（Enter / Q）の受け付けを行う。
+- `src/main.py`（担当者: 太田）: 各モジュールを結合し、`QTimer` による周期更新ループとアプリ起動・終了制御を行う。
 
 ※ データ型（`GestureType`, `GamePhase`, `RecognitionResult`, `GameSnapshot` 等）は外部ライブラリ非依存の `src/game_logic.py` に集約し、`gesture_recognizer.py` および `gui.py` は型定義のみを参照する。
 
@@ -100,7 +100,7 @@ flowchart LR
   - `current_prompt: GestureType | None`（`SHOWING_PROMPT` 中のみ提示中ジェスチャー、それ以外は `None`）
   - `current_prompt_index: int`（提示中のインデックス 0-based）
   - `answer_index: int`（回答中の位置 0-based）
-  - `remaining_time: float`（回答フェーズ残り秒数。非回答中は `0.0` または直前値）
+  - `remaining_time: float`（回答計時中 `ANSWERING`・`COOLDOWN` は残り秒数 `>= 0.0`、それ以外の非回答フェーズは一律 `0.0`）
   - `total_time_limit: float`（現在ラウンドの制限時間 = `prompts_count * 3.0`）
   - `score: int`（確定スコア＝最後に全問正解したお題数、初期値 `0`）
   - `game_over_reason: GameOverReason`
@@ -117,7 +117,7 @@ flowchart LR
   - 事前条件: `device_index >= 0`, `width > 0`, `height > 0`
   - 事後条件: 設定値を保持した未オープン状態のインスタンスを生成する。
 - 例外: `ValueError`（引数が正の範囲外の場合）
-- 担当者:
+- 担当者: 牧平
 - 対応REQ: REQ-002, REQ-007, NFR-001
 
 ### DES-002: `CameraCapture.open`（`src/camera.py`）
@@ -129,7 +129,7 @@ flowchart LR
   - 事前条件: なし
   - 事後条件: `True` の場合、`width × height`（既定 640×480）を設定したカメラが利用可能状態となる。`False` の場合、開いたハンドルは解放する。
 - 例外: 送出しない（OpenCV の失敗は `False` で返す）
-- 担当者:
+- 担当者: 牧平
 - 対応REQ: REQ-002, REQ-007 (AC-007-1), NFR-001, NFR-002
 
 ### DES-003: `CameraCapture.read_frame`（`src/camera.py`）
@@ -141,7 +141,7 @@ flowchart LR
   - 事前条件: なし（未オープン時は `None` を返す）
   - 事後条件: カメラの現在フレームを返す。失敗時は `None` を返す。
 - 例外: 送出しない
-- 担当者:
+- 担当者: 牧平
 - 対応REQ: REQ-002, NFR-001, NFR-002
 
 ### DES-004: `CameraCapture.release`（`src/camera.py`）
@@ -153,7 +153,7 @@ flowchart LR
   - 事前条件: なし
   - 事後条件: オープン済みカメラリソースを解放する。複数回呼んでも安全（冪等）。
 - 例外: 送出しない
-- 担当者:
+- 担当者: 牧平
 - 対応REQ: REQ-007 (AC-007-3), NFR-001
 
 ### DES-005: `GestureRecognizer.__init__`（`src/gesture_recognizer.py`）
@@ -165,7 +165,7 @@ flowchart LR
   - 事前条件: 信頼度は `0.0 <= c <= 1.0`
   - 事後条件: MediaPipe Hands（`max_num_hands=2`）と追跡状態を初期化する。
 - 例外: `ValueError`（信頼度が範囲外の場合）
-- 担当者:
+- 担当者: 牧平
 - 対応REQ: REQ-002, NFR-002
 
 ### DES-006: `GestureRecognizer.recognize`（`src/gesture_recognizer.py`）
@@ -177,7 +177,7 @@ flowchart LR
   - 事前条件: `frame_bgr` は空でない 3 チャンネル `uint8` 画像であり、`close()` 前であること。
   - 事後条件: 手検出・複数手からの追跡手選択（追跡優先、新規時はインデックス 0）・6 種＋規定外判定を行い、`hand_center` 追跡状態を更新して結果を返す。
 - 例外: `ValueError`（画像配列の次元・型・空チェック違反時）
-- 担当者:
+- 担当者: 牧平
 - 対応REQ: REQ-002 (AC-002-1, AC-002-6, AC-002-7), NFR-002
 
 ### DES-007: `classify_hand_landmarks`（`src/gesture_recognizer.py`）
@@ -189,7 +189,7 @@ flowchart LR
   - 事前条件: `len(landmarks) == 21`
   - 事後条件: 左右手不問の幾何学的判定により 6 種のジェスチャーまたは規定外を返す（副作用なし）。
 - 例外: `ValueError`（ランドマーク数が 21 でない場合）
-- 担当者:
+- 担当者: 牧平
 - 対応REQ: REQ-002 (AC-002-1, AC-002-7), NFR-002
 
 ### DES-008: `GestureRecognizer.reset_tracking`（`src/gesture_recognizer.py`）
@@ -201,7 +201,7 @@ flowchart LR
   - 事前条件: なし
   - 事後条件: 保持している追跡対象手の座標情報を破棄し、次回検出時に新規選択（インデックス 0 優先）を行う状態にする。
 - 例外: なし
-- 担当者:
+- 担当者: 牧平
 - 対応REQ: REQ-002 (AC-002-6)
 
 ### DES-009: `GestureRecognizer.close`（`src/gesture_recognizer.py`）
@@ -213,7 +213,7 @@ flowchart LR
   - 事前条件: なし
   - 事後条件: MediaPipe Hands の内部リソースを解放する。
 - 例外: なし
-- 担当者:
+- 担当者: 牧平
 - 対応REQ: REQ-007 (AC-007-3)
 
 ### DES-010: `GameLogic.__init__`（`src/game_logic.py`）
@@ -225,7 +225,7 @@ flowchart LR
   - 事前条件: なし
   - 事後条件: フェーズを `GamePhase.IDLE`、スコアを `0`、お題リストを空で初期化する。
 - 例外: なし
-- 担当者:
+- 担当者: 桑内
 - 対応REQ: REQ-001, REQ-004, REQ-006, REQ-007
 
 ### DES-011: `GameLogic.start_game`（`src/game_logic.py`）
@@ -237,7 +237,7 @@ flowchart LR
   - 事前条件: `now >= 0.0`
   - 事後条件: 現在フェーズが `IDLE` または `GAME_OVER` の場合のみ、ランダムな 3 個のお題（同種連続許可）を生成し、スコアを `0` にリセットして `SHOWING_PROMPT` へ遷移する。それ以外のフェーズ（`CAMERA_ERROR` やプレイ中）では状態を変更しない。
 - 例外: なし
-- 担当者:
+- 担当者: 桑内
 - 対応REQ: REQ-001 (AC-001-1), REQ-004 (AC-004-2), REQ-006 (AC-006-3), REQ-007 (AC-007-2)
 
 ### DES-012: `GameLogic.update`（`src/game_logic.py`）
@@ -250,11 +250,13 @@ flowchart LR
   - 事後条件:
     - `SHOWING_PROMPT`: 1.0 秒経過後、最終お題なら空白なしで即座に `ANSWERING` へ遷移し制限時間（`お題数 × 3.0` 秒）を `now` から開始する。最終お題でなければ `PROMPT_BLANK`（0.5 秒）へ遷移する。
     - `PROMPT_BLANK`: 0.5 秒経過後、次のお題の `SHOWING_PROMPT` へ遷移する。
-    - `ANSWERING`: まず制限時間（`remaining_time <= 0.0`）を確認し、到達時は `GAME_OVER(TIMEOUT)` へ遷移する。未到達なら `recognition` を評価し、同一の有効ジェスチャーが 0.5 秒連続維持された時点で回答を確定（変化・`NO_HAND`・`INVALID_POSE` で維持時間を 0.0 秒にリセット）。正解かつ残問ありなら `answer_index += 1` して `COOLDOWN`（0.5 秒）へ、全問正解なら `score = prompts_count` に更新し `ROUND_CLEAR`（2.0 秒）へ、誤答なら `GAME_OVER(WRONG_ANSWER)` へ遷移する。
+    - `ANSWERING`: まず制限時間（`remaining_time <= 0.0`）を確認し、到達時は `GAME_OVER(TIMEOUT)` へ遷移する。未到達なら `recognition` を評価し、同一の有効ジェスチャーが 0.5 秒連続維持された時点で回答を確定（変化・`NO_HAND`・`INVALID_POSE`・`None` で維持時間を 0.0 秒にリセットし、合計制限時間は進め続ける）。映像・認識結果復帰時は維持時間を 0.0 秒から再計測する。正解かつ残問ありなら `answer_index += 1` して `COOLDOWN`（0.5 秒）へ、全問正解なら `score = prompts_count` に更新し `ROUND_CLEAR`（2.0 秒）へ、誤答なら `GAME_OVER(WRONG_ANSWER)` へ遷移する。
     - `COOLDOWN`: 制限時間到達時は `GAME_OVER(TIMEOUT)`。0.5 秒経過後、`ANSWERING` へ遷移し維持時間・候補ジェスチャーをゼロ初期化する（受付停止中の状態は持ち越さない）。
     - `ROUND_CLEAR`: 2.0 秒経過後、既存お題リスト末尾にランダムなジェスチャーを 1 個追加（連続許可・上限なし）し、制限時間上限を `新お題数 × 3.0` 秒に更新の上、先頭から `SHOWING_PROMPT` へ遷移する。
+    - `remaining_time`: `ANSWERING`・`COOLDOWN` 中は `0.0` 以上の残り秒数を返し、それ以外のフェーズでは `0.0` とする。
+    - いずれのフェーズ（回答フェーズ以外を含む）においても、`recognition=None`（カメラ取得失敗）だけを理由にゲームオーバーにはしない。
 - 例外: なし
-- 担当者:
+- 担当者: 桑内
 - 対応REQ: REQ-001 (AC-001-2, AC-001-3, AC-001-4), REQ-002 (AC-002-2, AC-002-3, AC-002-4, AC-002-7), REQ-003 (AC-003-1, AC-003-2, AC-003-4), REQ-004 (AC-004-1, AC-004-2, AC-004-3, AC-004-4, AC-004-5), REQ-005 (AC-005-1, AC-005-3, AC-005-4, AC-005-5, AC-005-6, AC-005-7), REQ-006 (AC-006-1), REQ-008 (AC-008-1), NFR-002
 
 ### DES-013: `GameLogic.get_snapshot`（`src/game_logic.py`）
@@ -266,7 +268,7 @@ flowchart LR
   - 事前条件: なし
   - 事後条件: 現在のゲーム状態の不変スナップショットを返す（副作用なし）。
 - 例外: なし
-- 担当者:
+- 担当者: 桑内
 - 対応REQ: REQ-001, REQ-003 (AC-003-3), REQ-005 (AC-005-2), REQ-006 (AC-006-2, AC-006-3)
 
 ### DES-014: `GameLogic.set_camera_error`（`src/game_logic.py`）
@@ -278,7 +280,7 @@ flowchart LR
   - 事前条件: `message` は空でない文字列
   - 事後条件: フェーズを `GamePhase.CAMERA_ERROR` に設定し、`error_message` を保持する。
 - 例外: なし
-- 担当者:
+- 担当者: 桑内
 - 対応REQ: REQ-007 (AC-007-1)
 
 ### DES-015: `GameWindow.__init__`（`src/gui.py`）
@@ -288,9 +290,9 @@ flowchart LR
   - 出力: なし
 - 事前条件 / 事後条件:
   - 事前条件: `QApplication` インスタンスが生成済みであること。
-  - 事後条件: 画面部品①〜⑩を配置し、`assets_dir` から 6 種の PNG 画像を読み込む。画像が見つからない場合もクラッシュせずテキスト表示またはエラー通知できるように扱う。画面下方に「Enter: 開始・再挑戦 / Q: 終了」を常時表示する。
+  - 事後条件: 画面部品①〜⑩を配置し、`assets_dir` から 6 種の PNG 画像を読み込む。画像が欠損・破損している場合もクラッシュさせず、お題提示時のフォールバックテキスト（ジェスチャー名と指定の指の組み合わせ、および「画像なし」注記）で表示できるよう扱う（通常のテスト・デモ用には 6 種の画像を別途 `assets/images/` にそろえる前提とし、代替表示のみで正常時の画像表示要件を満たしたことにはしない）。画面下方に「Enter: 開始・再挑戦 / Q: 終了」を常時表示する。
 - 例外: なし
-- 担当者:
+- 担当者: 太田
 - 対応REQ: REQ-001, REQ-003, REQ-004, REQ-005, REQ-006, REQ-007 (AC-007-4), NFR-001
 
 ### DES-016: `GameWindow.render`（`src/gui.py`）
@@ -300,9 +302,9 @@ flowchart LR
   - 出力: なし
 - 事前条件 / 事後条件:
   - 事前条件: なし
-  - 事後条件: `snapshot` に応じて進行表示・残り時間（数値およびバー）・入力案内・お題画像と名前（`SHOWING_PROMPT` 時のみ表示し回答中は隠す）・クリア表示・ゲームオーバーとスコア表示・エラー表示を更新する。認識中のジェスチャー名は一切表示しない。`frame_bgr` が有効な場合はカメラ映像領域に描画する。
+  - 事後条件: `snapshot` に応じて進行表示・残り時間（`ANSWERING`・`COOLDOWN` のみ数値およびバーを表示し、非回答フェーズ中は非表示にする）・入力案内・お題画像と名前（`SHOWING_PROMPT` 時のみ表示し回答中は隠す。画像欠損・破損時は「2本指：人差し指・中指（画像なし）」のようにジェスチャー名と指定の指の組み合わせをテキスト表示し、同じく回答中は隠す）・クリア表示・ゲームオーバーとスコア表示（`remaining_time == 0.0` のみで時間切れと判断せず、`snapshot.phase` と `snapshot.game_over_reason` に従う）・エラー表示を更新する。認識中のジェスチャー名は一切表示しない。`frame_bgr` が有効な場合はカメラ映像領域に描画し、`frame_bgr` が `None` の場合（取得失敗中）はカメラ映像領域に「映像を取得できません」と表示する（直前画像を残す場合も、この表示を併記する）。
 - 例外: なし
-- 担当者:
+- 担当者: 太田
 - 対応REQ: REQ-001 (AC-001-2, AC-001-3, AC-001-4), REQ-003 (AC-003-3), REQ-004 (AC-004-3), REQ-005 (AC-005-2), REQ-006 (AC-006-2, AC-006-3), REQ-007 (AC-007-1, AC-007-4), REQ-008 (AC-008-1), NFR-001
 
 ### DES-017: `GameWindow.keyPressEvent`（`src/gui.py`）
@@ -314,7 +316,7 @@ flowchart LR
   - 事前条件: なし
   - 事後条件: `Qt.Key_Return` / `Qt.Key_Enter` 押下時は `on_start` を、`Qt.Key_Q` 押下時は `on_quit` を呼び出す。
 - 例外: なし
-- 担当者:
+- 担当者: 太田
 - 対応REQ: REQ-007 (AC-007-2, AC-007-3)
 
 ### DES-018: `GameController.__init__`（`src/main.py`）
@@ -326,7 +328,7 @@ flowchart LR
   - 事前条件: `tick_interval_ms > 0`
   - 事後条件: `window` の開始・終了コールバックおよび `QTimer`（`tick_interval_ms` 間隔）を接続する。
 - 例外: なし
-- 担当者:
+- 担当者: 太田
 - 対応REQ: REQ-007, REQ-008, NFR-001
 
 ### DES-019: `GameController.start`（`src/main.py`）
@@ -338,7 +340,7 @@ flowchart LR
   - 事前条件: なし
   - 事後条件: `camera.open()` を呼び、失敗時は `logic.set_camera_error(...)` と `window.render(..., None)` を実行してタイマーを起動せず `False` を返す（ゲームを開始しない）。成功時は初期画面を描画し更新タイマーを開始して `True` を返す。
 - 例外: なし
-- 担当者:
+- 担当者: 太田
 - 対応REQ: REQ-007 (AC-007-1), NFR-001
 
 ### DES-020: `GameController.step`（`src/main.py`）
@@ -350,11 +352,11 @@ flowchart LR
   - 事前条件: カメラがオープン済みであること。
   - 事後条件: 1周期分の制御を実行する。
     1. `camera.read_frame()` で `frame_bgr` を取得。
-    2. 現在のフェーズが `ANSWERING` または `COOLDOWN` のとき `recognizer.recognize(frame_bgr)` を実行（フェーズ遷移直前の初回進入時等に必要なら `reset_tracking()` を実施）。
+    2. `frame_bgr` が `None` でなく、かつ現在のフェーズが `ANSWERING` または `COOLDOWN` のとき `recognizer.recognize(frame_bgr)` を実行する。各ラウンドの回答受付開始後、最初の `recognize()` を呼ぶ直前に 1 回だけ `recognizer.reset_tracking()` を呼び出し、同一ラウンド内で `COOLDOWN` から `ANSWERING` へ戻るときはリセットしない。`frame_bgr` が `None` の場合は `recognize()` を呼ばず `recognition = None` とする。映像が復帰したら通常処理へ戻る。
     3. `logic.update(clock(), recognition)` でゲーム状態を更新。
     4. `window.render(snapshot, frame_bgr)` で画面を更新（推論＋UI更新で 200ms 以内を維持）。
 - 例外: なし
-- 担当者:
+- 担当者: 太田
 - 対応REQ: REQ-002, REQ-005, REQ-008 (AC-008-1), NFR-002
 
 ### DES-021: `GameController.shutdown`（`src/main.py`）
@@ -366,7 +368,7 @@ flowchart LR
   - 事前条件: なし
   - 事後条件: タイマーを停止し、`camera.release()` と `recognizer.close()` を呼び出し、ファイル保存を一切行わずにアプリを終了する。
 - 例外: なし
-- 担当者:
+- 担当者: 太田
 - 対応REQ: REQ-006 (AC-006-4), REQ-007 (AC-007-3)
 
 ### DES-022: `main`（`src/main.py`）
@@ -378,7 +380,7 @@ flowchart LR
   - 事前条件: なし
   - 事後条件: `QApplication` と各モジュールを生成して `GameController.start()` と `window.show()` を呼び、イベントループ終了後に `shutdown()` を実行して終了コードを返す。
 - 例外: なし
-- 担当者:
+- 担当者: 太田
 - 対応REQ: REQ-007, NFR-001
 
 ## 5. 画面の状態遷移
@@ -407,9 +409,9 @@ flowchart LR
 - **起動時カメラ利用不可（REQ-007 AC-007-1）**:
   - `CameraCapture.open()` が `False` を返した場合、`GameController.start()` はタイマーやゲームロジックを開始せず、`GameLogic.set_camera_error(...)` を呼んで `GameWindow` の⑩エラー表示領域にエラーメッセージ（「カメラを使用できません。接続・権限を確認して Q キーで終了してください。」等）を表示する。この状態では Enter キーによるゲーム開始を受け付けず、Q キーでの終了のみ受け付ける。
 - **お題画像ファイル（`assets/images/*.png`）の読込失敗**:
-  - ファイル欠損・破損時は例外でアプリを強制終了せず、お題表示領域にフォールバックテキスト（ジェスチャー名のみ、またはエラー注記）を表示するか、起動時に警告を出す（詳細は未決事項として人間確認）。
+  - ファイル欠損・破損時は例外でアプリを強制終了せず、お題提示中（`SHOWING_PROMPT`）のみお題表示領域に「2本指：人差し指・中指（画像なし）」のようにジェスチャー名と指定の指の組み合わせをテキスト表示してゲームを続行し、回答中はお題と同様に隠す（追加の警告画面は設けない）。ただし代替表示は正常時の画像表示要件（`AC-001-2`）を満たしたことにはせず、通常のテスト・デモ用には 6 種類の画像を別途 `assets/images/` にそろえる前提とする。
 - **ゲーム中のカメラフレーム取得失敗（`read_frame() -> None`）**:
-  - 一時的なフレーム欠落では即クラッシュさせず `recognition = None` として扱い（手未検出と同等に維持時間リセット・制限時間継続）、連続失敗時（例: 切断）の扱いは人間確認のうえ方針を確定する。
+  - 一時欠落・連続失敗を問わず即クラッシュや `CAMERA_ERROR` 遷移は行わず、`recognizer.recognize()` を呼ばずに `recognition = None` として `GameLogic.update()` へ渡す。回答受付中はポーズ維持時間を 0.0 秒にリセットし合計制限時間は進め続け、回答フェーズ以外ではカメラ取得失敗だけを理由にゲームオーバーにしない。カメラ映像領域には「映像を取得できません」と表示し（直前画像を残す場合も同表示を併記）、映像が復帰したら通常処理へ戻って維持時間を最初から計測する。
 - **ファイル出力を行わない（REQ-006 AC-006-4, D-19）**:
   - スコア・映像・ログのファイル書き出しを行わないため、ファイル書き込み権限エラーは発生しない。
 
@@ -466,3 +468,4 @@ flowchart LR
 |------------|------|----------|
 | v0.1 | | 初版 |
 | v0.2 | 2026-12-01 | requirements.md v1.0 に基づき、5モジュール分割案、データ構造、公開インタフェース（DES-001〜DES-022）、状態遷移、エラー方針、テスト方針、要求対応表、設計判断を作成 |
+| v0.3 | 2026-12-01 | 担当者（牧平・桑内・太田）を第1章・第4章へ反映。お題PNG欠損時フォールバックテキスト表示、フレーム取得失敗時（`frame_bgr=None` / `recognition=None`）の扱い、非回答フェーズ中 `remaining_time=0.0` 統一、`reset_tracking()` 呼び出しタイミングを確定 |
