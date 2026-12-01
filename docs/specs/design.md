@@ -36,11 +36,11 @@ flowchart LR
 
 | モジュール（ファイル） | 責務 | 担当者 | 依存してよいもの |
 |------------------------|------|--------|------------------|
-| `src/camera.py` | カメラのオープン・640×480 解像度設定・フレーム取得（BGR）・解放・使用可否判定（Windows/macOS 対応） | | `cv2`, `numpy`, Python 標準ライブラリ |
-| `src/gesture_recognizer.py` | MediaPipe Hands による手検出・ランドマーク抽出、複数手検出時の追跡対象手選択（追跡優先・先頭選択）、幾何学的アルゴリズムによる 6 種＋規定外判定 | | `src/game_logic.py`（型定義のみ）, `cv2`, `mediapipe`, `numpy`, Python 標準ライブラリ |
-| `src/game_logic.py` | データ構造定義、状態遷移管理、お題生成・追加（初期3個・連続許可・上限なし）、0.5秒維持／0.5秒受付停止の確定判定、正誤判定、制限時間（お題数×3秒）・スコア管理 | | Python 標準ライブラリ（`enum`, `dataclasses`, `random`, `typing`）のみ |
-| `src/gui.py` | PyQt5 ウィンドウ・画面部品①〜⑩の構築と更新、`assets/images/` のお題 PNG 読み込み、カメラ映像表示、Enter / Q キー入力通知、エラー表示 | | `src/game_logic.py`（型定義のみ）, `PyQt5`, `numpy`, Python 標準ライブラリ |
-| `src/main.py` | 各モジュールの生成・結合、起動時カメラエラー時のゲーム開始抑止、周期更新ループ（`QTimer`）による各フェーズ連携、安全な終了処理 | | `src/camera.py`, `src/gesture_recognizer.py`, `src/game_logic.py`, `src/gui.py`, `PyQt5`, Python 標準ライブラリ |
+| `src/camera.py` | カメラのオープン・640×480 解像度設定・フレーム取得（BGR）・解放・使用可否判定（Windows/macOS 対応） | 牧平 | `cv2`, `numpy`, Python 標準ライブラリ |
+| `src/gesture_recognizer.py` | MediaPipe Hands による手検出・ランドマーク抽出、複数手検出時の追跡対象手選択（追跡優先・先頭選択）、幾何学的アルゴリズムによる 6 種＋規定外判定 | 牧平 | `src/game_logic.py`（型定義のみ）, `cv2`, `mediapipe`, `numpy`, Python 標準ライブラリ |
+| `src/game_logic.py` | データ構造定義、状態遷移管理、お題生成・追加（初期3個・連続許可・上限なし）、0.5秒維持／0.5秒受付停止の確定判定、正誤判定、制限時間（お題数×3秒）・スコア管理 | 桑内 | Python 標準ライブラリ（`enum`, `dataclasses`, `random`, `typing`）のみ |
+| `src/gui.py` | PyQt5 ウィンドウ・画面部品①〜⑩の構築と更新、`assets/images/` のお題 PNG 読み込み、カメラ映像表示、Enter / Q キー入力通知、エラー表示 | 太田 | `src/game_logic.py`（型定義のみ）, `PyQt5`, `numpy`, Python 標準ライブラリ |
+| `src/main.py` | 各モジュールの生成・結合、起動時カメラエラー時のゲーム開始抑止、周期更新ループ（`QTimer`）による各フェーズ連携、安全な終了処理 | 太田 | `src/camera.py`, `src/gesture_recognizer.py`, `src/game_logic.py`, `src/gui.py`, `PyQt5`, Python 標準ライブラリ |
 
 ## 3. データ構造
 
