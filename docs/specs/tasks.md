@@ -1,7 +1,7 @@
 # タスクリスト: ジェスチャー記憶ゲーム
 
 - バージョン: v0.3
-- 対応: requirements.md v1.0 / design.md v1.0
+- 対応: requirements.md v1.0 / design.md v1.1
 
 ## 記入ルール
 - 1タスクは30分以内で終わり、テストで完了を確認できる大きさにする
