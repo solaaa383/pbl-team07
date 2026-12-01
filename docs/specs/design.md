@@ -1,45 +1,468 @@
-# 設計書: 〈アプリ名〉
+# 設計書: ジェスチャー記憶ゲーム
 
-- バージョン: v0.1
+- バージョン: v0.2
 - 対応する要求仕様書: docs/specs/requirements.md v1.0
 
 ## 1. 全体構成（モジュール構成図）
-（データの流れを図または箇条書きで。各モジュールに担当者名を書く）
+
+本アプリケーションは、カメラ入力・画像認識・ゲームロジック・GUI表示・全体制御の5モジュールで構成する。3人での分担開発を想定し、各モジュール間の依存を一方向（非循環）に保ち、モックや静止画を用いた独立テストが可能な構成とする。
+
+```mermaid
+flowchart LR
+    CAM["src/camera.py<br/>カメラ入力<br/>担当者: "]
+    REC["src/gesture_recognizer.py<br/>ジェスチャー認識<br/>担当者: "]
+    LOG["src/game_logic.py<br/>ゲーム進行・判定<br/>担当者: "]
+    GUI["src/gui.py<br/>GUI表示・キー入力<br/>担当者: "]
+    MAIN["src/main.py<br/>アプリ統合・制御ループ<br/>担当者: "]
+
+    CAM -- "BGR画像 (np.ndarray)" --> MAIN
+    MAIN -- "BGR画像" --> REC
+    REC -- "RecognitionResult" --> MAIN
+    MAIN -- "now, RecognitionResult" --> LOG
+    LOG -- "GameSnapshot" --> MAIN
+    MAIN -- "GameSnapshot, BGR画像" --> GUI
+    GUI -- "Enter / Q イベント" --> MAIN
+```
+
+- `src/camera.py`（担当者: ）: OpenCV による Web カメラの初期化・フレーム取得・解放を行う。
+- `src/gesture_recognizer.py`（担当者: ）: MediaPipe Hands を用いて手のランドマークを抽出し、複数手追跡と6種ジェスチャー判定を行う。
+- `src/game_logic.py`（担当者: ）: お題の生成・追加、ポーズ維持（0.5秒）・受付停止（0.5秒）の判定、正誤判定、制限時間・スコア・状態遷移を管理する。
+- `src/gui.py`（担当者: ）: PyQt5 による画面部品の描画、お題 PNG 画像の読み込み、キーボードイベント（Enter / Q）の受け付けを行う。
+- `src/main.py`（担当者: ）: 各モジュールを結合し、`QTimer` による周期更新ループとアプリ起動・終了制御を行う。
+
+※ データ型（`GestureType`, `GamePhase`, `RecognitionResult`, `GameSnapshot` 等）は外部ライブラリ非依存の `src/game_logic.py` に集約し、`gesture_recognizer.py` および `gui.py` は型定義のみを参照する。
 
 ## 2. モジュールと責務
+
 | モジュール（ファイル） | 責務 | 担当者 | 依存してよいもの |
 |------------------------|------|--------|------------------|
+| `src/camera.py` | カメラのオープン・640×480 解像度設定・フレーム取得（BGR）・解放・使用可否判定（Windows/macOS 対応） | | `cv2`, `numpy`, Python 標準ライブラリ |
+| `src/gesture_recognizer.py` | MediaPipe Hands による手検出・ランドマーク抽出、複数手検出時の追跡対象手選択（追跡優先・先頭選択）、幾何学的アルゴリズムによる 6 種＋規定外判定 | | `src/game_logic.py`（型定義のみ）, `cv2`, `mediapipe`, `numpy`, Python 標準ライブラリ |
+| `src/game_logic.py` | データ構造定義、状態遷移管理、お題生成・追加（初期3個・連続許可・上限なし）、0.5秒維持／0.5秒受付停止の確定判定、正誤判定、制限時間（お題数×3秒）・スコア管理 | | Python 標準ライブラリ（`enum`, `dataclasses`, `random`, `typing`）のみ |
+| `src/gui.py` | PyQt5 ウィンドウ・画面部品①〜⑩の構築と更新、`assets/images/` のお題 PNG 読み込み、カメラ映像表示、Enter / Q キー入力通知、エラー表示 | | `src/game_logic.py`（型定義のみ）, `PyQt5`, `numpy`, Python 標準ライブラリ |
+| `src/main.py` | 各モジュールの生成・結合、起動時カメラエラー時のゲーム開始抑止、周期更新ループ（`QTimer`）による各フェーズ連携、安全な終了処理 | | `src/camera.py`, `src/gesture_recognizer.py`, `src/game_logic.py`, `src/gui.py`, `PyQt5`, Python 標準ライブラリ |
 
 ## 3. データ構造
-（画像の表現（例: NumPy配列, BGR, uint8）、座標系、認識結果の形式）
+
+### 3.1 画像・座標系の表現
+- **カメラ／認識入力画像**: `numpy.ndarray`
+  - 形状: `(height, width, 3)`（既定解像度は `(480, 640, 3)`）
+  - データ型: `numpy.uint8`
+  - 色配列: `BGR`（OpenCV 標準）
+  - 変換方針: `GestureRecognizer` 内部で MediaPipe 入力用に `RGB` へ変換し、`GameWindow` 内部で PyQt5 表示用に `RGB888` (`QImage`) へ変換する。他モジュール間は `BGR` で統一する。
+- **座標系**:
+  - 画像座標: 左上原点 `(x, y)` ピクセル単位（`0 <= x < width`, `0 <= y < height`）
+  - ランドマーク座標: MediaPipe Hands が出力する 21 点の正規化座標 `(x, y, z)`（`x, y` は画像幅・高さで正規化された `[0.0, 1.0]`、`z` は手首基準の相対深度）
+
+### 3.2 ジェスチャーの幾何学的判定アルゴリズム（概要）
+1. **前処理・複数手対応**: 検出された全手のうち、前フレームで追跡中の手中心座標 `hand_center`（21点の `x, y` 平均）と正規化ユークリッド距離が閾値以内（初期設計値: `0.25`）で最も近い手を選択する。追跡中の手がない場合、または閾値以内の手が見つからない場合は検出リスト先頭（インデックス 0）を選択する（REQ-002 AC-002-6）。
+2. **指の曲げ伸ばし判定（右手・左手共通）**:
+   - **人差し指・中指・薬指・小指**: 手首（ランドマーク 0）から指先（TIP: 8, 12, 16, 20）までの距離が、手首から第2関節（PIP: 6, 10, 14, 18）までの距離を一定倍率（例: `1.1` 倍）上回り、かつ PIP 関節角度が伸びている場合に「伸ばし」と判定する。
+   - **親指**: 親指先端（4）と小指付け根（17）との距離が、親指付け根（2）と小指付け根（17）との距離より大きく、かつ人差し指付け根（5）から十分に離れている（手のひら幅基準の比率以上）かつ IP 関節（3）が伸びている場合に「伸ばし」と判定する（左右手どちらでも向きに依存せず判定可能）。
+3. **6種＋規定外の分類（REQ-002 AC-002-7）**:
+   - 5本指の `(親指, 人差し指, 中指, 薬指, 小指)` の真偽タプルを以下に照合する。
+     - `(False, False, False, False, False)` → `ROCK`（グー / 0本）
+     - `(False, True,  False, False, False)` → `ONE`（1本指）
+     - `(False, True,  True,  False, False)` → `TWO`（2本指）
+     - `(False, True,  True,  True,  False)` → `THREE`（3本指）
+     - `(False, True,  True,  True,  True )` → `FOUR`（4本指）
+     - `(True,  True,  True,  True,  True )` → `FIVE`（5本指）
+   - 上記以外の組み合わせ → `INVALID_POSE`（規定外）
+
+### 3.3 共有型定義（`src/game_logic.py`）
+- `GestureType(IntEnum)`:
+  - `ROCK = 0`（表示名: `"グー"`、画像: `"gesture_0.png"`）
+  - `ONE = 1`（表示名: `"1本指"`、画像: `"gesture_1.png"`）
+  - `TWO = 2`（表示名: `"2本指"`、画像: `"gesture_2.png"`）
+  - `THREE = 3`（表示名: `"3本指"`、画像: `"gesture_3.png"`）
+  - `FOUR = 4`（表示名: `"4本指"`、画像: `"gesture_4.png"`）
+  - `FIVE = 5`（表示名: `"5本指"`、画像: `"gesture_5.png"`）
+- `RecognitionStatus(Enum)`:
+  - `VALID` / `INVALID_POSE` / `NO_HAND`
+- `RecognitionResult(dataclass, frozen=True)`:
+  - `status: RecognitionStatus`
+  - `gesture: GestureType | None`（`VALID` のときのみ `GestureType`、それ以外は `None`）
+  - `hand_center: tuple[float, float] | None`（手検出時は正規化中心座標、未検出時は `None`）
+- `GamePhase(Enum)`:
+  - `IDLE`（開始前）
+  - `SHOWING_PROMPT`（お題提示中：1.0秒）
+  - `PROMPT_BLANK`（お題間空白：0.5秒）
+  - `ANSWERING`（回答受付中）
+  - `COOLDOWN`（回答確定後の受付停止中：0.5秒）
+  - `ROUND_CLEAR`（全問正解「クリア！」表示中：2.0秒）
+  - `GAME_OVER`（ゲームオーバー）
+  - `CAMERA_ERROR`（カメラ利用不可エラー）
+- `GameOverReason(Enum)`:
+  - `NONE` / `WRONG_ANSWER` / `TIMEOUT`
+- `GameSnapshot(dataclass, frozen=True)`:
+  - `phase: GamePhase`
+  - `prompts_count: int`（現在ラウンドのお題数）
+  - `current_prompt: GestureType | None`（`SHOWING_PROMPT` 中のみ提示中ジェスチャー、それ以外は `None`）
+  - `current_prompt_index: int`（提示中のインデックス 0-based）
+  - `answer_index: int`（回答中の位置 0-based）
+  - `remaining_time: float`（回答フェーズ残り秒数。非回答中は `0.0` または直前値）
+  - `total_time_limit: float`（現在ラウンドの制限時間 = `prompts_count * 3.0`）
+  - `score: int`（確定スコア＝最後に全問正解したお題数、初期値 `0`）
+  - `game_over_reason: GameOverReason`
+  - `error_message: str`（エラー時メッセージ、通常は `""`）
 
 ## 4. 公開インタフェース
-### DES-001: 〈クラス／関数名〉
-- シグネチャ:
+
+### DES-001: `CameraCapture.__init__`（`src/camera.py`）
+- シグネチャ: `def __init__(self, device_index: int = 0, width: int = 640, height: int = 480) -> None`
 - 入力 / 出力:
+  - 入力: `device_index`（カメラデバイス番号）, `width`（要求幅px）, `height`（要求高さpx）
+  - 出力: なし
 - 事前条件 / 事後条件:
-- 例外:
+  - 事前条件: `device_index >= 0`, `width > 0`, `height > 0`
+  - 事後条件: 設定値を保持した未オープン状態のインスタンスを生成する。
+- 例外: `ValueError`（引数が正の範囲外の場合）
 - 担当者:
-- 対応REQ:
+- 対応REQ: REQ-002, REQ-007, NFR-001
+
+### DES-002: `CameraCapture.open`（`src/camera.py`）
+- シグネチャ: `def open(self) -> bool`
+- 入力 / 出力:
+  - 入力: なし
+  - 出力: `bool`（オープンおよび初期フレーム読込可なら `True`、使用不可なら `False`）
+- 事前条件 / 事後条件:
+  - 事前条件: なし
+  - 事後条件: `True` の場合、`width × height`（既定 640×480）を設定したカメラが利用可能状態となる。`False` の場合、開いたハンドルは解放する。
+- 例外: 送出しない（OpenCV の失敗は `False` で返す）
+- 担当者:
+- 対応REQ: REQ-002, REQ-007 (AC-007-1), NFR-001, NFR-002
+
+### DES-003: `CameraCapture.read_frame`（`src/camera.py`）
+- シグネチャ: `def read_frame(self) -> np.ndarray | None`
+- 入力 / 出力:
+  - 入力: なし
+  - 出力: `np.ndarray`（`shape=(H, W, 3)`, `dtype=np.uint8`, `BGR`）または取得失敗時 `None`
+- 事前条件 / 事後条件:
+  - 事前条件: なし（未オープン時は `None` を返す）
+  - 事後条件: カメラの現在フレームを返す。失敗時は `None` を返す。
+- 例外: 送出しない
+- 担当者:
+- 対応REQ: REQ-002, NFR-001, NFR-002
+
+### DES-004: `CameraCapture.release`（`src/camera.py`）
+- シグネチャ: `def release(self) -> None`
+- 入力 / 出力:
+  - 入力: なし
+  - 出力: なし
+- 事前条件 / 事後条件:
+  - 事前条件: なし
+  - 事後条件: オープン済みカメラリソースを解放する。複数回呼んでも安全（冪等）。
+- 例外: 送出しない
+- 担当者:
+- 対応REQ: REQ-007 (AC-007-3), NFR-001
+
+### DES-005: `GestureRecognizer.__init__`（`src/gesture_recognizer.py`）
+- シグネチャ: `def __init__(self, static_image_mode: bool = False, min_detection_confidence: float = 0.7, min_tracking_confidence: float = 0.5) -> None`
+- 入力 / 出力:
+  - 入力: `static_image_mode`（静止画評価時は `True`、連続映像時は `False`）, `min_detection_confidence`, `min_tracking_confidence`
+  - 出力: なし
+- 事前条件 / 事後条件:
+  - 事前条件: 信頼度は `0.0 <= c <= 1.0`
+  - 事後条件: MediaPipe Hands（`max_num_hands=2`）と追跡状態を初期化する。
+- 例外: `ValueError`（信頼度が範囲外の場合）
+- 担当者:
+- 対応REQ: REQ-002, NFR-002
+
+### DES-006: `GestureRecognizer.recognize`（`src/gesture_recognizer.py`）
+- シグネチャ: `def recognize(self, frame_bgr: np.ndarray) -> RecognitionResult`
+- 入力 / 出力:
+  - 入力: `frame_bgr: np.ndarray`（`shape=(H, W, 3)`, `dtype=np.uint8`, `BGR`）
+  - 出力: `RecognitionResult`（`status`, `gesture`, `hand_center`）
+- 事前条件 / 事後条件:
+  - 事前条件: `frame_bgr` は空でない 3 チャンネル `uint8` 画像であり、`close()` 前であること。
+  - 事後条件: 手検出・複数手からの追跡手選択（追跡優先、新規時はインデックス 0）・6 種＋規定外判定を行い、`hand_center` 追跡状態を更新して結果を返す。
+- 例外: `ValueError`（画像配列の次元・型・空チェック違反時）
+- 担当者:
+- 対応REQ: REQ-002 (AC-002-1, AC-002-6, AC-002-7), NFR-002
+
+### DES-007: `classify_hand_landmarks`（`src/gesture_recognizer.py`）
+- シグネチャ: `def classify_hand_landmarks(landmarks: Sequence[tuple[float, float, float]]) -> tuple[RecognitionStatus, GestureType | None]`
+- 入力 / 出力:
+  - 入力: `landmarks`（MediaPipe 形式の 21 点正規化座標 `(x, y, z)` のシーケンス）
+  - 出力: `(RecognitionStatus.VALID, GestureType)` または `(RecognitionStatus.INVALID_POSE, None)`
+- 事前条件 / 事後条件:
+  - 事前条件: `len(landmarks) == 21`
+  - 事後条件: 左右手不問の幾何学的判定により 6 種のジェスチャーまたは規定外を返す（副作用なし）。
+- 例外: `ValueError`（ランドマーク数が 21 でない場合）
+- 担当者:
+- 対応REQ: REQ-002 (AC-002-1, AC-002-7), NFR-002
+
+### DES-008: `GestureRecognizer.reset_tracking`（`src/gesture_recognizer.py`）
+- シグネチャ: `def reset_tracking(self) -> None`
+- 入力 / 出力:
+  - 入力: なし
+  - 出力: なし
+- 事前条件 / 事後条件:
+  - 事前条件: なし
+  - 事後条件: 保持している追跡対象手の座標情報を破棄し、次回検出時に新規選択（インデックス 0 優先）を行う状態にする。
+- 例外: なし
+- 担当者:
+- 対応REQ: REQ-002 (AC-002-6)
+
+### DES-009: `GestureRecognizer.close`（`src/gesture_recognizer.py`）
+- シグネチャ: `def close(self) -> None`
+- 入力 / 出力:
+  - 入力: なし
+  - 出力: なし
+- 事前条件 / 事後条件:
+  - 事前条件: なし
+  - 事後条件: MediaPipe Hands の内部リソースを解放する。
+- 例外: なし
+- 担当者:
+- 対応REQ: REQ-007 (AC-007-3)
+
+### DES-010: `GameLogic.__init__`（`src/game_logic.py`）
+- シグネチャ: `def __init__(self, rng: random.Random | None = None) -> None`
+- 入力 / 出力:
+  - 入力: `rng`（任意。テスト再現性用の乱数生成器）
+  - 出力: なし
+- 事前条件 / 事後条件:
+  - 事前条件: なし
+  - 事後条件: フェーズを `GamePhase.IDLE`、スコアを `0`、お題リストを空で初期化する。
+- 例外: なし
+- 担当者:
+- 対応REQ: REQ-001, REQ-004, REQ-006, REQ-007
+
+### DES-011: `GameLogic.start_game`（`src/game_logic.py`）
+- シグネチャ: `def start_game(self, now: float) -> GameSnapshot`
+- 入力 / 出力:
+  - 入力: `now: float`（開始時の単調増加時刻[秒]）
+  - 出力: `GameSnapshot`
+- 事前条件 / 事後条件:
+  - 事前条件: `now >= 0.0`
+  - 事後条件: 現在フェーズが `IDLE` または `GAME_OVER` の場合のみ、ランダムな 3 個のお題（同種連続許可）を生成し、スコアを `0` にリセットして `SHOWING_PROMPT` へ遷移する。それ以外のフェーズ（`CAMERA_ERROR` やプレイ中）では状態を変更しない。
+- 例外: なし
+- 担当者:
+- 対応REQ: REQ-001 (AC-001-1), REQ-004 (AC-004-2), REQ-006 (AC-006-3), REQ-007 (AC-007-2)
+
+### DES-012: `GameLogic.update`（`src/game_logic.py`）
+- シグネチャ: `def update(self, now: float, recognition: RecognitionResult | None = None) -> GameSnapshot`
+- 入力 / 出力:
+  - 入力: `now: float`（現在時刻[秒]）, `recognition: RecognitionResult | None`（最新の認識結果）
+  - 出力: `GameSnapshot`
+- 事前条件 / 事後条件:
+  - 事前条件: 前回呼び出し時刻以上の `now` が渡されること。
+  - 事後条件:
+    - `SHOWING_PROMPT`: 1.0 秒経過後、最終お題なら空白なしで即座に `ANSWERING` へ遷移し制限時間（`お題数 × 3.0` 秒）を `now` から開始する。最終お題でなければ `PROMPT_BLANK`（0.5 秒）へ遷移する。
+    - `PROMPT_BLANK`: 0.5 秒経過後、次のお題の `SHOWING_PROMPT` へ遷移する。
+    - `ANSWERING`: まず制限時間（`remaining_time <= 0.0`）を確認し、到達時は `GAME_OVER(TIMEOUT)` へ遷移する。未到達なら `recognition` を評価し、同一の有効ジェスチャーが 0.5 秒連続維持された時点で回答を確定（変化・`NO_HAND`・`INVALID_POSE` で維持時間を 0.0 秒にリセット）。正解かつ残問ありなら `answer_index += 1` して `COOLDOWN`（0.5 秒）へ、全問正解なら `score = prompts_count` に更新し `ROUND_CLEAR`（2.0 秒）へ、誤答なら `GAME_OVER(WRONG_ANSWER)` へ遷移する。
+    - `COOLDOWN`: 制限時間到達時は `GAME_OVER(TIMEOUT)`。0.5 秒経過後、`ANSWERING` へ遷移し維持時間・候補ジェスチャーをゼロ初期化する（受付停止中の状態は持ち越さない）。
+    - `ROUND_CLEAR`: 2.0 秒経過後、既存お題リスト末尾にランダムなジェスチャーを 1 個追加（連続許可・上限なし）し、制限時間上限を `新お題数 × 3.0` 秒に更新の上、先頭から `SHOWING_PROMPT` へ遷移する。
+- 例外: なし
+- 担当者:
+- 対応REQ: REQ-001 (AC-001-2, AC-001-3, AC-001-4), REQ-002 (AC-002-2, AC-002-3, AC-002-4, AC-002-7), REQ-003 (AC-003-1, AC-003-2, AC-003-4), REQ-004 (AC-004-1, AC-004-2, AC-004-3, AC-004-4, AC-004-5), REQ-005 (AC-005-1, AC-005-3, AC-005-4, AC-005-5, AC-005-6, AC-005-7), REQ-006 (AC-006-1), REQ-008 (AC-008-1), NFR-002
+
+### DES-013: `GameLogic.get_snapshot`（`src/game_logic.py`）
+- シグネチャ: `def get_snapshot(self) -> GameSnapshot`
+- 入力 / 出力:
+  - 入力: なし
+  - 出力: `GameSnapshot`
+- 事前条件 / 事後条件:
+  - 事前条件: なし
+  - 事後条件: 現在のゲーム状態の不変スナップショットを返す（副作用なし）。
+- 例外: なし
+- 担当者:
+- 対応REQ: REQ-001, REQ-003 (AC-003-3), REQ-005 (AC-005-2), REQ-006 (AC-006-2, AC-006-3)
+
+### DES-014: `GameLogic.set_camera_error`（`src/game_logic.py`）
+- シグネチャ: `def set_camera_error(self, message: str) -> GameSnapshot`
+- 入力 / 出力:
+  - 入力: `message: str`（表示用エラーメッセージ）
+  - 出力: `GameSnapshot`
+- 事前条件 / 事後条件:
+  - 事前条件: `message` は空でない文字列
+  - 事後条件: フェーズを `GamePhase.CAMERA_ERROR` に設定し、`error_message` を保持する。
+- 例外: なし
+- 担当者:
+- 対応REQ: REQ-007 (AC-007-1)
+
+### DES-015: `GameWindow.__init__`（`src/gui.py`）
+- シグネチャ: `def __init__(self, assets_dir: Path | str = "assets/images", on_start: Callable[[], None] | None = None, on_quit: Callable[[], None] | None = None) -> None`
+- 入力 / 出力:
+  - 入力: `assets_dir`（お題 PNG 画像ディレクトリ）, `on_start`（Enter 押下時コールバック）, `on_quit`（Q 押下時コールバック）
+  - 出力: なし
+- 事前条件 / 事後条件:
+  - 事前条件: `QApplication` インスタンスが生成済みであること。
+  - 事後条件: 画面部品①〜⑩を配置し、`assets_dir` から 6 種の PNG 画像を読み込む。画像が見つからない場合もクラッシュせずテキスト表示またはエラー通知できるように扱う。画面下方に「Enter: 開始・再挑戦 / Q: 終了」を常時表示する。
+- 例外: なし
+- 担当者:
+- 対応REQ: REQ-001, REQ-003, REQ-004, REQ-005, REQ-006, REQ-007 (AC-007-4), NFR-001
+
+### DES-016: `GameWindow.render`（`src/gui.py`）
+- シグネチャ: `def render(self, snapshot: GameSnapshot, frame_bgr: np.ndarray | None) -> None`
+- 入力 / 出力:
+  - 入力: `snapshot: GameSnapshot`, `frame_bgr: np.ndarray | None`（`shape=(H, W, 3)`, `dtype=np.uint8`, `BGR` または `None`）
+  - 出力: なし
+- 事前条件 / 事後条件:
+  - 事前条件: なし
+  - 事後条件: `snapshot` に応じて進行表示・残り時間（数値およびバー）・入力案内・お題画像と名前（`SHOWING_PROMPT` 時のみ表示し回答中は隠す）・クリア表示・ゲームオーバーとスコア表示・エラー表示を更新する。認識中のジェスチャー名は一切表示しない。`frame_bgr` が有効な場合はカメラ映像領域に描画する。
+- 例外: なし
+- 担当者:
+- 対応REQ: REQ-001 (AC-001-2, AC-001-3, AC-001-4), REQ-003 (AC-003-3), REQ-004 (AC-004-3), REQ-005 (AC-005-2), REQ-006 (AC-006-2, AC-006-3), REQ-007 (AC-007-1, AC-007-4), REQ-008 (AC-008-1), NFR-001
+
+### DES-017: `GameWindow.keyPressEvent`（`src/gui.py`）
+- シグネチャ: `def keyPressEvent(self, event: QKeyEvent) -> None`
+- 入力 / 出力:
+  - 入力: `event: QKeyEvent`
+  - 出力: なし
+- 事前条件 / 事後条件:
+  - 事前条件: なし
+  - 事後条件: `Qt.Key_Return` / `Qt.Key_Enter` 押下時は `on_start` を、`Qt.Key_Q` 押下時は `on_quit` を呼び出す。
+- 例外: なし
+- 担当者:
+- 対応REQ: REQ-007 (AC-007-2, AC-007-3)
+
+### DES-018: `GameController.__init__`（`src/main.py`）
+- シグネチャ: `def __init__(self, camera: CameraCapture, recognizer: GestureRecognizer, logic: GameLogic, window: GameWindow, clock: Callable[[], float] = time.monotonic, tick_interval_ms: int = 33) -> None`
+- 入力 / 出力:
+  - 入力: 各モジュールインスタンス、時刻関数 `clock`、更新間隔 `tick_interval_ms`
+  - 出力: なし
+- 事前条件 / 事後条件:
+  - 事前条件: `tick_interval_ms > 0`
+  - 事後条件: `window` の開始・終了コールバックおよび `QTimer`（`tick_interval_ms` 間隔）を接続する。
+- 例外: なし
+- 担当者:
+- 対応REQ: REQ-007, REQ-008, NFR-001
+
+### DES-019: `GameController.start`（`src/main.py`）
+- シグネチャ: `def start(self) -> bool`
+- 入力 / 出力:
+  - 入力: なし
+  - 出力: `bool`（正常開始時 `True`、カメラエラー時 `False`）
+- 事前条件 / 事後条件:
+  - 事前条件: なし
+  - 事後条件: `camera.open()` を呼び、失敗時は `logic.set_camera_error(...)` と `window.render(..., None)` を実行してタイマーを起動せず `False` を返す（ゲームを開始しない）。成功時は初期画面を描画し更新タイマーを開始して `True` を返す。
+- 例外: なし
+- 担当者:
+- 対応REQ: REQ-007 (AC-007-1), NFR-001
+
+### DES-020: `GameController.step`（`src/main.py`）
+- シグネチャ: `def step(self) -> None`
+- 入力 / 出力:
+  - 入力: なし
+  - 出力: なし
+- 事前条件 / 事後条件:
+  - 事前条件: カメラがオープン済みであること。
+  - 事後条件: 1周期分の制御を実行する。
+    1. `camera.read_frame()` で `frame_bgr` を取得。
+    2. 現在のフェーズが `ANSWERING` または `COOLDOWN` のとき `recognizer.recognize(frame_bgr)` を実行（フェーズ遷移直前の初回進入時等に必要なら `reset_tracking()` を実施）。
+    3. `logic.update(clock(), recognition)` でゲーム状態を更新。
+    4. `window.render(snapshot, frame_bgr)` で画面を更新（推論＋UI更新で 200ms 以内を維持）。
+- 例外: なし
+- 担当者:
+- 対応REQ: REQ-002, REQ-005, REQ-008 (AC-008-1), NFR-002
+
+### DES-021: `GameController.shutdown`（`src/main.py`）
+- シグネチャ: `def shutdown(self) -> None`
+- 入力 / 出力:
+  - 入力: なし
+  - 出力: なし
+- 事前条件 / 事後条件:
+  - 事前条件: なし
+  - 事後条件: タイマーを停止し、`camera.release()` と `recognizer.close()` を呼び出し、ファイル保存を一切行わずにアプリを終了する。
+- 例外: なし
+- 担当者:
+- 対応REQ: REQ-006 (AC-006-4), REQ-007 (AC-007-3)
+
+### DES-022: `main`（`src/main.py`）
+- シグネチャ: `def main() -> int`
+- 入力 / 出力:
+  - 入力: なし
+  - 出力: `int`（プロセス終了コード）
+- 事前条件 / 事後条件:
+  - 事前条件: なし
+  - 事後条件: `QApplication` と各モジュールを生成して `GameController.start()` と `window.show()` を呼び、イベントループ終了後に `shutdown()` を実行して終了コードを返す。
+- 例外: なし
+- 担当者:
+- 対応REQ: REQ-007, NFR-001
 
 ## 5. 画面の状態遷移
+
 | 現在の状態 | イベント | 次の状態 | 備考 |
 |------------|----------|----------|------|
+| （起動直後） | カメラオープン成功 | `IDLE` | カメラプレビュー表示、「Enterで開始」案内表示 |
+| （起動直後） | カメラオープン失敗 | `CAMERA_ERROR` | ⑩エラー表示、ゲーム開始不可（Q で終了のみ有効） |
+| `IDLE` | Enter キー押下 | `SHOWING_PROMPT` | お題3個生成、スコア=0、1個目（1.0秒）を表示 |
+| `SHOWING_PROMPT` | 1.0秒経過（最後のお題でない） | `PROMPT_BLANK` | お題非表示（0.5秒空白） |
+| `SHOWING_PROMPT` | 1.0秒経過（最後のお題） | `ANSWERING` | お題非表示、即座に制限時間（お題数×3秒）計時開始 |
+| `PROMPT_BLANK` | 0.5秒経過 | `SHOWING_PROMPT` | 次のお題（1.0秒）を表示 |
+| `ANSWERING` | 制限時間 `<= 0.0` 秒到達 | `GAME_OVER` | `GameOverReason.TIMEOUT`、現在スコア表示 |
+| `ANSWERING` | 同一有効ジェスチャー 0.5秒維持＆正解＆残問あり | `COOLDOWN` | 回答位置 +1、維持計測リセット |
+| `ANSWERING` | 同一有効ジェスチャー 0.5秒維持＆正解＆全問完了 | `ROUND_CLEAR` | スコアを現在お題数 N に更新、「クリア！」表示 |
+| `ANSWERING` | 同一有効ジェスチャー 0.5秒維持＆誤答 | `GAME_OVER` | `GameOverReason.WRONG_ANSWER`、現在スコア表示 |
+| `ANSWERING` | ジェスチャー変化／手未検出／規定外ポーズ | `ANSWERING` | ポーズ維持時間のみ 0.0 秒にリセット（制限時間は継続） |
+| `COOLDOWN` | 制限時間 `<= 0.0` 秒到達 | `GAME_OVER` | `GameOverReason.TIMEOUT` |
+| `COOLDOWN` | 0.5秒経過 | `ANSWERING` | 維持計測を 0.0 秒から新規開始（持ち越しなし） |
+| `ROUND_CLEAR` | 2.0秒経過 | `SHOWING_PROMPT` | 末尾にランダム1個追加（上限なし）、先頭から提示開始 |
+| `GAME_OVER` | Enter キー押下 | `SHOWING_PROMPT` | お題3個を新規生成、スコア=0 で再挑戦 |
+| 任意の状態 | Q キー押下／ウィンドウ閉じ | （アプリ終了） | カメラ・MediaPipe を解放して終了 |
 
 ## 6. エラー処理の方針
 
+- **起動時カメラ利用不可（REQ-007 AC-007-1）**:
+  - `CameraCapture.open()` が `False` を返した場合、`GameController.start()` はタイマーやゲームロジックを開始せず、`GameLogic.set_camera_error(...)` を呼んで `GameWindow` の⑩エラー表示領域にエラーメッセージ（「カメラを使用できません。接続・権限を確認して Q キーで終了してください。」等）を表示する。この状態では Enter キーによるゲーム開始を受け付けず、Q キーでの終了のみ受け付ける。
+- **お題画像ファイル（`assets/images/*.png`）の読込失敗**:
+  - ファイル欠損・破損時は例外でアプリを強制終了せず、お題表示領域にフォールバックテキスト（ジェスチャー名のみ、またはエラー注記）を表示するか、起動時に警告を出す（詳細は未決事項として人間確認）。
+- **ゲーム中のカメラフレーム取得失敗（`read_frame() -> None`）**:
+  - 一時的なフレーム欠落では即クラッシュさせず `recognition = None` として扱い（手未検出と同等に維持時間リセット・制限時間継続）、連続失敗時（例: 切断）の扱いは人間確認のうえ方針を確定する。
+- **ファイル出力を行わない（REQ-006 AC-006-4, D-19）**:
+  - スコア・映像・ログのファイル書き出しを行わないため、ファイル書き込み権限エラーは発生しない。
+
 ## 7. テスト方針
-（単体テストの範囲、テスト画像の置き場所と正解の決め方、手動で確認すること）
+
+- **テスト実行コマンド**: `python -m unittest discover -s tests -v`
+- **単体テスト（自動テスト）の範囲**:
+  - `tests/test_camera.py`（`src/camera.py`）: `cv2.VideoCapture` をモックし、正常オープン・640×480設定・失敗時 `False`・`read_frame()` の配列形式／失敗時 `None`・`release()` 冪等性を検証（REQ-002, REQ-007, NFR-001）。
+  - `tests/test_gesture_recognizer.py`（`src/gesture_recognizer.py`）:
+    - 合成ランドマーク座標を用いた `classify_hand_landmarks` の全 6 種（右手・左手・回転バリエーション）および規定外ポーズ（親指のみ等）の判定テスト（REQ-002 AC-002-1, AC-002-7）。
+    - 複数手検出時の追跡対象優先と先頭インデックス 0 選択、見失い後の再選択テスト（REQ-002 AC-002-6）。
+    - 不正な画像入力に対する `ValueError` 送出テスト。
+  - `tests/test_game_logic.py`（`src/game_logic.py`）:
+    - 初期お題数 3 個、ランダム追加（連続許可・上限なし）、`SHOWING_PROMPT` 1.0 秒・`PROMPT_BLANK` 0.5 秒・最終お題後空白なしで `ANSWERING` 遷移（REQ-001, REQ-004）。
+    - ポーズ維持 0.5 秒確定、変化・`NO_HAND`・`INVALID_POSE` によるリセット、0.5 秒 `COOLDOWN` 中の持ち越し禁止、最終回答後の `COOLDOWN` なし遷移（REQ-002, REQ-003）。
+    - 制限時間 `N * 3.0` 秒の計時開始タイミング・タイムアウト境界（`remaining_time == 0.0`）・誤答時終了・スコア更新および 3 問未満終了時スコア `0`（REQ-003, REQ-005, REQ-006）。
+    - 状態遷移・`CAMERA_ERROR` 時開始不可・`Enter`/`start_game` 許可状態の境界テスト（REQ-007, REQ-008）。
+  - `tests/test_gui.py` / `tests/test_main.py`（`src/gui.py`, `src/main.py`）:
+    - `QT_QPA_PLATFORM=offscreen` またはモックを用いて、`render()` の各状態表示（回答中お題隠し・認識中ジェスチャー名非表示・常時操作案内表示）、Enter/Q キーイベント、`GameController.start()` のカメラ不可時非開始、`step()` の応答時間（< 200ms）を検証（REQ-001, REQ-006, REQ-007, REQ-008）。
+- **認識性能テスト（NFR-002）**:
+  - **テスト画像の置き場所と正解の決め方**: `data/test_images/` に 6 種類のジェスチャー × 各 5 枚 = 計 30 枚の静止画像（右手・左手を含む、屋内通常照明・シンプル背景・カメラ距離 40〜80cm）を配置し、ファイル名または正解ラベル定義ファイル（例: `labels.csv` / JSON）で正解ラベルを管理する。`GestureRecognizer(static_image_mode=True)` で 30 枚を推論し、24 枚以上（80% 以上）一致で合格、種類別正解率も記録する。
+  - **推論処理遅延テスト**: 解像度 640×480 の手が映った映像 100 フレームに対し、`recognize(frame_bgr)` 単体の平均処理時間を計測し、100ms 以内であることを確認する（使用 OS・CPU 等を記録）。
+- **手動テスト（システム結合・動的テスト）**:
+  - Windows および macOS の実機 Web カメラを用い、起動時カメラ未接続エラー、Enter 開始、お題提示→空白→即回答開始、0.5 秒維持確定、0.5 秒受付停止中のポーズ切替、2 手同時映り込み時の追跡継続、誤答/時間切れ終了、スコア確認、Q 終了を確認する（NFR-001, NFR-002 動的テスト）。
 
 ## 8. 要求との対応表
+
 | REQ / NFR | DES | 備考 |
 |-----------|-----|------|
+| REQ-001（お題の提示） | DES-010, DES-011, DES-012, DES-013, DES-015, DES-016 | 3個生成、1.0秒表示・0.5秒空白、回答中非表示 |
+| REQ-002（片手のジェスチャー認識） | DES-002, DES-003, DES-005, DES-006, DES-007, DES-008, DES-012, DES-020 | 6種＋規定外判定、0.5秒維持・0.5秒受付停止、複数手追跡優先 |
+| REQ-003（回答の正誤判定） | DES-012, DES-013, DES-015, DES-016 | 位置別照合、進行位置表示、誤答時ゲームオーバー |
+| REQ-004（お題の追加） | DES-010, DES-011, DES-012, DES-015, DES-016 | 末尾1個追加（連続許可・上限なし）、クリア2秒後再提示 |
+| REQ-005（制限時間とゲーム終了） | DES-012, DES-013, DES-015, DES-016, DES-020 | お題数×3秒、最終お題非表示直後から計時、0秒到達で終了 |
+| REQ-006（スコア表示） | DES-010, DES-011, DES-012, DES-013, DES-015, DES-016, DES-021 | 全問正解数N更新、初回未クリア0点、ファイル非保存 |
+| REQ-007（操作とエラー処理） | DES-002, DES-004, DES-009, DES-010, DES-011, DES-014, DES-015, DES-016, DES-017, DES-018, DES-019, DES-021, DES-022 | カメラ不可時非開始、Enter開始/再挑戦、Q終了、常時操作案内 |
+| REQ-008（ジェスチャー確定後の応答速度） | DES-012, DES-016, DES-018, DES-020 | 33ms周期ループ＋推論100ms以内で200ms以内遷移を達成 |
+| NFR-001（対応OS） | DES-002, DES-003, DES-004, DES-015, DES-016, DES-018, DES-019, DES-022 | Windows / macOS 両対応の OpenCV・PyQt5 構成 |
+| NFR-002（認識性能） | DES-002, DES-003, DES-005, DES-006, DES-007, DES-012, DES-020 | 640×480、静止画30枚80%以上、推論遅延100ms以内、0.5秒確定 |
 
 ## 9. 設計判断の記録
+
 | 論点 | 採用案 | 却下案 | 理由 |
 |------|--------|--------|------|
+| モジュール分割数と共有型の配置 | 5モジュール構成とし、共有データ型を外部ライブラリ非依存の `src/game_logic.py` に配置する | 共有型専用の6つ目のファイルを作る／`gesture_recognizer.py` に置く | モジュール数を 3〜5 個に収めつつ、他モジュールが MediaPipe や PyQt5 に依存せずに型を参照できるため |
+| ゲームループの実行方式 | `QTimer`（約 33ms 間隔）によるシングルスレッド周期実行 | ワーカースレッドでカメラ・推論を並列実行する | NFR-002 の推論目標が 100ms 以内であり単一スレッドでも 200ms 応答（REQ-008）を満たせること、またマルチスレッドによる OS 間競合や Qt シグナル複雑化を避けられるため |
+| 時間管理のテスト容易性 | `GameLogic` が内部で `time.monotonic()` を直接呼ばず、引数 `now: float` で受け取る | `GameLogic` 内で `time.time()` 等を直接呼ぶ | 0.5 秒維持・0.5 秒受付停止・`N * 3.0` 秒境界の単体テストを `sleep` なしで決定論的かつ高速に実行できるため |
+| 複数手検出時の追跡方式 | 前フレームの追跡手中心座標との距離最小（閾値以内）を手掛かりに追跡する | 毎フレーム検出リスト先頭を使う／複雑なオプティカルフローを導入する | MediaPipe Hands のリスト順序はフレーム間で入れ替わるため距離ベースの追跡が必要であり、かつ実装を軽量に保てるため（AC-002-6） |
+| 静止画評価と動的処理の切替 | `GestureRecognizer` に `static_image_mode` 引数と `reset_tracking()` を設ける | 映像専用（`static_image_mode=False` 固定）にする | NFR-002 の静止画 30 枚精度テストでは前フレーム追跡を無効化して各画像を独立評価する必要があるため |
 
 ## 10. 変更履歴
+
 | バージョン | 日付 | 変更内容 |
 |------------|------|----------|
 | v0.1 | | 初版 |
+| v0.2 | 2026-12-01 | requirements.md v1.0 に基づき、5モジュール分割案、データ構造、公開インタフェース（DES-001〜DES-022）、状態遷移、エラー方針、テスト方針、要求対応表、設計判断を作成 |
