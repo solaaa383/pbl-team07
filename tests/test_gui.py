@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock
 
-from src.game_logic import GestureType
+from src.game_logic import GameOverReason, GamePhase, GameSnapshot, GestureType
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 ASSETS_IMAGES_DIR = ROOT_DIR / "assets" / "images"
@@ -222,6 +222,457 @@ class TestGameWindowSetupAndInput(unittest.TestCase):
         QTest.keyClick(window, Qt.Key_Return)
         QTest.keyClick(window, Qt.Key_Enter)
         QTest.keyClick(window, Qt.Key_Q)
+
+
+class TestGameWindowRender(unittest.TestCase):
+    """T-010: GameWindow.render の状態描画・カメラ映像・代替表示の単体テスト。"""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = _ensure_qapplication()
+
+    def tearDown(self) -> None:
+        self.app.processEvents()
+
+    def _create_window(self, **kwargs):
+        from src.gui import GameWindow
+
+        window = GameWindow(**kwargs)
+        self.addCleanup(window.close)
+        self.addCleanup(window.deleteLater)
+        return window
+
+    @staticmethod
+    def _make_snapshot(
+        phase: GamePhase = GamePhase.IDLE,
+        prompts_count: int = 0,
+        current_prompt: GestureType | None = None,
+        current_prompt_index: int = 0,
+        answer_index: int = 0,
+        remaining_time: float = 0.0,
+        total_time_limit: float = 0.0,
+        score: int = 0,
+        game_over_reason: GameOverReason = GameOverReason.NONE,
+        error_message: str = "",
+    ) -> GameSnapshot:
+        return GameSnapshot(
+            phase=phase,
+            prompts_count=prompts_count,
+            current_prompt=current_prompt,
+            current_prompt_index=current_prompt_index,
+            answer_index=answer_index,
+            remaining_time=remaining_time,
+            total_time_limit=total_time_limit,
+            score=score,
+            game_over_reason=game_over_reason,
+            error_message=error_message,
+        )
+
+    def test_req_001_showing_prompt_displays_image_and_name(self) -> None:
+        """REQ-001 AC-001-2 / DES-016: SHOWING_PROMPT でお題画像と名前を表示し残り時間を隠すことを確認する。"""
+        window = self._create_window(assets_dir=ASSETS_IMAGES_DIR)
+        window.show()
+        self.app.processEvents()
+
+        snapshot = self._make_snapshot(
+            phase=GamePhase.SHOWING_PROMPT,
+            prompts_count=3,
+            current_prompt=GestureType.TWO,
+            current_prompt_index=0,
+            remaining_time=0.0,
+            total_time_limit=9.0,
+        )
+        window.render(snapshot, None)
+
+        self.assertTrue(window.prompt_name_label.isVisible())
+        self.assertEqual(window.prompt_name_label.text(), "2本指")
+        self.assertTrue(window.prompt_image_label.isVisible())
+        pixmap = window.prompt_image_label.pixmap()
+        self.assertIsNotNone(pixmap)
+        self.assertFalse(pixmap.isNull())
+
+        self.assertIn("3", window.progress_label.text())
+        self.assertIn("1", window.progress_label.text())
+        self.assertTrue(window.remaining_time_label.isHidden())
+        self.assertTrue(window.remaining_time_bar.isHidden())
+        self.assertTrue(window.shortcut_label.isVisible())
+
+    def test_req_001_showing_prompt_missing_image_displays_fallback_text(self) -> None:
+        """REQ-001, NFR-001 / DES-016: PNG欠損時は代替テキストでお題提示しクラッシュしないことを確認する。"""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            window = self._create_window(assets_dir=Path(tmpdir))
+            window.show()
+            self.app.processEvents()
+
+            snapshot = self._make_snapshot(
+                phase=GamePhase.SHOWING_PROMPT,
+                prompts_count=3,
+                current_prompt=GestureType.TWO,
+                current_prompt_index=1,
+                total_time_limit=9.0,
+            )
+            window.render(snapshot, None)
+
+            self.assertTrue(window.prompt_name_label.isVisible())
+            self.assertEqual(
+                window.prompt_name_label.text(),
+                "2本指：人差し指・中指（画像なし）",
+            )
+            self.assertTrue(window.prompt_image_label.isHidden())
+            pixmap = window.prompt_image_label.pixmap()
+            self.assertTrue(pixmap is None or pixmap.isNull())
+
+    def test_req_001_non_showing_phases_hide_prompt_and_fallback_text(self) -> None:
+        """REQ-001 AC-001-4 / DES-016: 回答中および非提示フェーズでお題画像・名前・代替テキストを隠すことを確認する。"""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            shutil.copy2(
+                ASSETS_IMAGES_DIR / GestureType.ROCK.image_filename,
+                tmp_path / GestureType.ROCK.image_filename,
+            )
+            window = self._create_window(assets_dir=tmp_path)
+            window.show()
+            self.app.processEvents()
+
+            # 画像あり提示 -> 回答中へ遷移
+            window.render(
+                self._make_snapshot(
+                    phase=GamePhase.SHOWING_PROMPT,
+                    prompts_count=3,
+                    current_prompt=GestureType.ROCK,
+                    current_prompt_index=0,
+                    total_time_limit=9.0,
+                ),
+                None,
+            )
+            self.assertTrue(window.prompt_image_label.isVisible())
+
+            for hidden_phase in (
+                GamePhase.PROMPT_BLANK,
+                GamePhase.ANSWERING,
+                GamePhase.COOLDOWN,
+                GamePhase.ROUND_CLEAR,
+                GamePhase.GAME_OVER,
+                GamePhase.IDLE,
+            ):
+                with self.subTest(source="image", phase=hidden_phase):
+                    window.render(
+                        self._make_snapshot(
+                            phase=hidden_phase,
+                            prompts_count=3,
+                            current_prompt=None,
+                            remaining_time=5.0
+                            if hidden_phase in (GamePhase.ANSWERING, GamePhase.COOLDOWN)
+                            else 0.0,
+                            total_time_limit=9.0,
+                        ),
+                        None,
+                    )
+                    self.assertTrue(window.prompt_name_label.isHidden())
+                    self.assertEqual(window.prompt_name_label.text(), "")
+                    self.assertTrue(window.prompt_image_label.isHidden())
+                    pixmap = window.prompt_image_label.pixmap()
+                    self.assertTrue(pixmap is None or pixmap.isNull())
+
+            # 代替テキスト提示 -> 回答中へ遷移
+            window.render(
+                self._make_snapshot(
+                    phase=GamePhase.SHOWING_PROMPT,
+                    prompts_count=3,
+                    current_prompt=GestureType.TWO,
+                    current_prompt_index=1,
+                    total_time_limit=9.0,
+                ),
+                None,
+            )
+            self.assertIn("画像なし", window.prompt_name_label.text())
+
+            window.render(
+                self._make_snapshot(
+                    phase=GamePhase.ANSWERING,
+                    prompts_count=3,
+                    remaining_time=9.0,
+                    total_time_limit=9.0,
+                ),
+                None,
+            )
+            self.assertTrue(window.prompt_name_label.isHidden())
+            self.assertEqual(window.prompt_name_label.text(), "")
+            self.assertTrue(window.prompt_image_label.isHidden())
+
+    def test_req_002_req_003_req_005_answering_and_cooldown_display_and_hide_gesture_names(self) -> None:
+        """REQ-002, REQ-003 AC-003-3, REQ-005 AC-005-2 / DES-016: 回答中と受付停止中の表示・非表示を確認する。"""
+        window = self._create_window(assets_dir=ASSETS_IMAGES_DIR)
+        window.show()
+        self.app.processEvents()
+
+        gesture_names = tuple(g.display_name for g in GestureType)
+        labels_to_check = (
+            window.progress_label,
+            window.result_label,
+            window.guidance_label,
+            window.error_label,
+            window.prompt_name_label,
+            window.prompt_image_label,
+            window.remaining_time_label,
+            window.shortcut_label,
+            window.camera_label,
+        )
+
+        # ANSWERING フェーズ
+        window.render(
+            self._make_snapshot(
+                phase=GamePhase.ANSWERING,
+                prompts_count=4,
+                answer_index=2,
+                remaining_time=7.5,
+                total_time_limit=12.0,
+                score=3,
+            ),
+            None,
+        )
+        self.assertIn("4", window.progress_label.text())
+        self.assertIn("3", window.progress_label.text())
+        self.assertTrue(window.remaining_time_label.isVisible())
+        self.assertIn("7.5", window.remaining_time_label.text())
+        self.assertTrue(window.remaining_time_bar.isVisible())
+        self.assertGreater(window.remaining_time_bar.value(), 0)
+        self.assertLess(window.remaining_time_bar.value(), 1000)
+        self.assertIn("受付", window.guidance_label.text())
+        for label in labels_to_check:
+            for gname in gesture_names:
+                self.assertNotIn(gname, label.text())
+
+        # COOLDOWN フェーズ
+        window.render(
+            self._make_snapshot(
+                phase=GamePhase.COOLDOWN,
+                prompts_count=4,
+                answer_index=3,
+                remaining_time=5.0,
+                total_time_limit=12.0,
+                score=3,
+            ),
+            None,
+        )
+        self.assertIn("4", window.progress_label.text())
+        self.assertTrue(window.remaining_time_label.isVisible())
+        self.assertIn("5.0", window.remaining_time_label.text())
+        self.assertTrue(window.remaining_time_bar.isVisible())
+        self.assertIn("停止", window.guidance_label.text())
+        for label in labels_to_check:
+            for gname in gesture_names:
+                self.assertNotIn(gname, label.text())
+
+    def test_req_005_non_answering_phases_hide_remaining_time_controls(self) -> None:
+        """REQ-005 / DES-016: 非回答フェーズ中は残り時間数値・バーを非表示にすることを確認する。"""
+        window = self._create_window(assets_dir=ASSETS_IMAGES_DIR)
+        window.show()
+        self.app.processEvents()
+
+        # 一度表示させる
+        window.render(
+            self._make_snapshot(
+                phase=GamePhase.ANSWERING,
+                prompts_count=3,
+                remaining_time=6.0,
+                total_time_limit=9.0,
+            ),
+            None,
+        )
+        self.assertTrue(window.remaining_time_label.isVisible())
+        self.assertTrue(window.remaining_time_bar.isVisible())
+
+        for non_answering_phase in (
+            GamePhase.IDLE,
+            GamePhase.SHOWING_PROMPT,
+            GamePhase.PROMPT_BLANK,
+            GamePhase.ROUND_CLEAR,
+            GamePhase.GAME_OVER,
+            GamePhase.CAMERA_ERROR,
+        ):
+            with self.subTest(phase=non_answering_phase):
+                window.render(
+                    self._make_snapshot(
+                        phase=non_answering_phase,
+                        prompts_count=3 if non_answering_phase != GamePhase.IDLE else 0,
+                        current_prompt=(
+                            GestureType.ONE
+                            if non_answering_phase == GamePhase.SHOWING_PROMPT
+                            else None
+                        ),
+                        remaining_time=0.0,
+                        total_time_limit=9.0,
+                        game_over_reason=(
+                            GameOverReason.TIMEOUT
+                            if non_answering_phase == GamePhase.GAME_OVER
+                            else GameOverReason.NONE
+                        ),
+                        error_message=(
+                            "カメラエラー"
+                            if non_answering_phase == GamePhase.CAMERA_ERROR
+                            else ""
+                        ),
+                    ),
+                    None,
+                )
+                self.assertTrue(window.remaining_time_label.isHidden())
+                self.assertTrue(window.remaining_time_bar.isHidden())
+
+    def test_req_004_round_clear_displays_clear_and_score(self) -> None:
+        """REQ-004 AC-004-3 / DES-016: ROUND_CLEAR で「クリア！」とスコアを表示することを確認する。"""
+        window = self._create_window(assets_dir=ASSETS_IMAGES_DIR)
+        window.show()
+        self.app.processEvents()
+
+        window.render(
+            self._make_snapshot(
+                phase=GamePhase.ROUND_CLEAR,
+                prompts_count=3,
+                remaining_time=0.0,
+                total_time_limit=9.0,
+                score=3,
+            ),
+            None,
+        )
+
+        combined_text = f"{window.result_label.text()} {window.guidance_label.text()}"
+        self.assertIn("クリア！", combined_text)
+        self.assertIn("3", window.result_label.text())
+        self.assertNotIn("ゲームオーバー", combined_text)
+        self.assertNotIn("時間切れ", combined_text)
+
+    def test_req_005_req_006_game_over_follows_phase_and_reason_not_remaining_time_zero(self) -> None:
+        """REQ-005, REQ-006 AC-006-2, AC-006-3 / DES-016: phase と game_over_reason に従いゲームオーバー表示を行うことを確認する。"""
+        window = self._create_window(assets_dir=ASSETS_IMAGES_DIR)
+        window.show()
+        self.app.processEvents()
+
+        # 1. remaining_time == 0.0 の非 GAME_OVER 状態で時間切れ扱いしないこと
+        window.render(
+            self._make_snapshot(
+                phase=GamePhase.SHOWING_PROMPT,
+                prompts_count=3,
+                current_prompt=GestureType.ROCK,
+                remaining_time=0.0,
+                total_time_limit=9.0,
+                score=0,
+            ),
+            None,
+        )
+        self.assertNotIn("ゲームオーバー", window.result_label.text())
+        self.assertNotIn("時間切れ", window.result_label.text())
+
+        # 2. 初回未クリア誤答（remaining_time == 0.0 でも誤答とスコア0を表示）
+        window.render(
+            self._make_snapshot(
+                phase=GamePhase.GAME_OVER,
+                prompts_count=3,
+                remaining_time=0.0,
+                total_time_limit=9.0,
+                score=0,
+                game_over_reason=GameOverReason.WRONG_ANSWER,
+            ),
+            None,
+        )
+        self.assertIn("ゲームオーバー", window.result_label.text())
+        self.assertIn("誤答", window.result_label.text())
+        self.assertIn("0", window.result_label.text())
+        self.assertNotIn("時間切れ", window.result_label.text())
+
+        # 3. クリア後の時間切れ（スコア4を表示）
+        window.render(
+            self._make_snapshot(
+                phase=GamePhase.GAME_OVER,
+                prompts_count=5,
+                remaining_time=0.0,
+                total_time_limit=15.0,
+                score=4,
+                game_over_reason=GameOverReason.TIMEOUT,
+            ),
+            None,
+        )
+        self.assertIn("ゲームオーバー", window.result_label.text())
+        self.assertIn("時間切れ", window.result_label.text())
+        self.assertIn("4", window.result_label.text())
+
+    def test_req_007_camera_error_displays_and_clears_error_label(self) -> None:
+        """REQ-007 AC-007-1 / DES-016: CAMERA_ERROR でエラーメッセージを表示し、通常状態では非表示になることを確認する。"""
+        window = self._create_window(assets_dir=ASSETS_IMAGES_DIR)
+        window.show()
+        self.app.processEvents()
+
+        err_msg = "カメラを使用できません。接続・権限を確認して Q キーで終了してください。"
+        window.render(
+            self._make_snapshot(
+                phase=GamePhase.CAMERA_ERROR,
+                error_message=err_msg,
+            ),
+            None,
+        )
+        self.assertTrue(window.error_label.isVisible())
+        self.assertEqual(window.error_label.text(), err_msg)
+        self.assertTrue(window.shortcut_label.isVisible())
+
+        window.render(self._make_snapshot(phase=GamePhase.IDLE), None)
+        self.assertTrue(window.error_label.isHidden())
+        self.assertEqual(window.error_label.text(), "")
+
+    def test_req_001_nfr_001_render_camera_bgr_frame_and_none_fallback(self) -> None:
+        """REQ-001, NFR-001 / DES-016: BGR 映像描画と frame_bgr=None 時の「映像を取得できません」表示を確認する。"""
+        import numpy as np
+
+        window = self._create_window(assets_dir=ASSETS_IMAGES_DIR)
+        window.show()
+        self.app.processEvents()
+
+        # BGR で純青 (B=255, G=0, R=0) のフレームを描画
+        frame_bgr = np.zeros((480, 640, 3), dtype=np.uint8)
+        frame_bgr[:, :, 0] = 255
+
+        window.render(self._make_snapshot(phase=GamePhase.IDLE), frame_bgr)
+        pixmap = window.camera_label.pixmap()
+        self.assertIsNotNone(pixmap)
+        self.assertFalse(pixmap.isNull())
+        pixel_color = pixmap.toImage().pixelColor(0, 0)
+        self.assertEqual((pixel_color.red(), pixel_color.green(), pixel_color.blue()), (0, 0, 255))
+        self.assertNotIn("映像を取得できません", window.camera_label.text())
+
+        # frame_bgr=None のときは直前画像を残して隠さず「映像を取得できません」を表示
+        window.render(self._make_snapshot(phase=GamePhase.ANSWERING, prompts_count=3, remaining_time=8.0, total_time_limit=9.0), None)
+        self.assertEqual(window.camera_label.text(), "映像を取得できません")
+        cleared_pixmap = window.camera_label.pixmap()
+        self.assertTrue(cleared_pixmap is None or cleared_pixmap.isNull())
+
+        # 映像復帰時に再び描画されること
+        frame_green = np.zeros((480, 640, 3), dtype=np.uint8)
+        frame_green[:, :, 1] = 255
+        window.render(self._make_snapshot(phase=GamePhase.ANSWERING, prompts_count=3, remaining_time=7.5, total_time_limit=9.0), frame_green)
+        restored_pixmap = window.camera_label.pixmap()
+        self.assertIsNotNone(restored_pixmap)
+        self.assertFalse(restored_pixmap.isNull())
+
+    def test_req_008_render_completes_within_latency_budget(self) -> None:
+        """REQ-008 AC-008-1 / DES-016: 1回の render() 呼び出しが 200ms 未満で完了することを確認する。"""
+        import time
+        import numpy as np
+
+        window = self._create_window(assets_dir=ASSETS_IMAGES_DIR)
+        window.show()
+        self.app.processEvents()
+
+        frame_bgr = np.full((480, 640, 3), 128, dtype=np.uint8)
+        snapshot = self._make_snapshot(
+            phase=GamePhase.ANSWERING,
+            prompts_count=3,
+            remaining_time=5.0,
+            total_time_limit=9.0,
+        )
+
+        start = time.perf_counter()
+        window.render(snapshot, frame_bgr)
+        elapsed_ms = (time.perf_counter() - start) * 1000.0
+        self.assertLess(elapsed_ms, 200.0)
 
 
 if __name__ == "__main__":
