@@ -1,4 +1,4 @@
-"""ジェスチャー記憶ゲームの全体制御モジュール（design.md DES-018, DES-019, DES-021, DES-022）。"""
+"""ジェスチャー記憶ゲームの全体制御モジュール（design.md DES-018〜DES-022）。"""
 
 from collections.abc import Callable
 import sys
@@ -6,7 +6,7 @@ import time
 
 # Windows 環境対策（NFR-001）: PyQt5 より先に gesture_recognizer（mediapipe）を読み込む。
 from src.camera import CameraCapture
-from src.game_logic import GameLogic
+from src.game_logic import GameLogic, GamePhase, RecognitionResult
 from src.gesture_recognizer import GestureRecognizer
 from PyQt5.QtCore import QTimer
 from PyQt5.QtWidgets import QApplication
@@ -37,6 +37,7 @@ class GameController:
         self._clock = clock
         self._started = False
         self._shutdown_done = False
+        self._round_tracking_reset = False
 
         self._window._on_start = self._handle_start
         self._window._on_quit = self._handle_quit
@@ -60,13 +61,31 @@ class GameController:
             return False
 
         self._started = True
+        self._round_tracking_reset = False
         snapshot = self._logic.get_snapshot()
         self._window.render(snapshot, self._camera.read_frame())
         self._timer.start()
         return True
 
     def step(self) -> None:
-        """DES-020: 1周期分の制御処理（T-012 で実装）。"""
+        """DES-020: 1周期分の制御（フレーム取得・認識・状態更新・画面描画）を実行する。"""
+        frame_bgr = self._camera.read_frame()
+        current_phase = self._logic.get_snapshot().phase
+
+        recognition: RecognitionResult | None = None
+        if current_phase in (GamePhase.ANSWERING, GamePhase.COOLDOWN):
+            if frame_bgr is not None:
+                if not self._round_tracking_reset:
+                    self._recognizer.reset_tracking()
+                    self._round_tracking_reset = True
+                recognition = self._recognizer.recognize(frame_bgr)
+        else:
+            self._round_tracking_reset = False
+
+        snapshot = self._logic.update(self._clock(), recognition)
+        if snapshot.phase not in (GamePhase.ANSWERING, GamePhase.COOLDOWN):
+            self._round_tracking_reset = False
+        self._window.render(snapshot, frame_bgr)
 
     def shutdown(self) -> None:
         """DES-021: タイマーを停止し、カメラ・認識器を安全に解放する。"""
@@ -82,6 +101,7 @@ class GameController:
         """Enter キー押下時に開始可能な状態であれば新しいゲームを開始する。"""
         if not self._started:
             return
+        self._round_tracking_reset = False
         snapshot = self._logic.start_game(self._clock())
         self._window.render(snapshot, self._camera.read_frame())
 
