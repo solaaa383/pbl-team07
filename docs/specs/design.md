@@ -1,6 +1,6 @@
 # 設計書: ジェスチャー記憶ゲーム
 
-- バージョン: v1.1
+- バージョン: v1.2
 - 対応する要求仕様書: docs/specs/requirements.md v1.0
 
 ## 1. 全体構成（モジュール構成図）
@@ -31,6 +31,7 @@ flowchart LR
 - `src/main.py`（担当者: 太田）: 各モジュールを結合し、`QTimer` による周期更新ループとアプリ起動・終了制御を行う。
 
 ※ データ型（`GestureType`, `GamePhase`, `RecognitionResult`, `GameSnapshot` 等）は外部ライブラリ非依存の `src/game_logic.py` に集約し、`gesture_recognizer.py` および `gui.py` は型定義のみを参照する。
+※ Windows 環境（NFR-001）では `mediapipe==0.10.21` より先に `PyQt5==5.15.11` を import すると DLL 読み込みエラー（`ImportError: DLL load failed while importing _framework_bindings`）が発生するため、`src/main.py` 等で両者を読み込む際は `gesture_recognizer`（`mediapipe`）を `gui`（`PyQt5`）より先に import する。
 
 ## 2. モジュールと責務
 
@@ -40,7 +41,7 @@ flowchart LR
 | `src/gesture_recognizer.py` | MediaPipe Hands による手検出・ランドマーク抽出、複数手検出時の追跡対象手選択（追跡優先・先頭選択）、幾何学的アルゴリズムによる 6 種＋規定外判定 | 牧平 | `src/game_logic.py`（型定義のみ）, `cv2`, `mediapipe`, `numpy`, Python 標準ライブラリ |
 | `src/game_logic.py` | データ構造定義、状態遷移管理、お題生成・追加（初期3個・連続許可・上限なし）、0.5秒維持／0.5秒受付停止の確定判定、正誤判定、制限時間（お題数×3秒）・スコア管理 | 桑内 | Python 標準ライブラリ（`enum`, `dataclasses`, `random`, `typing`）のみ |
 | `src/gui.py` | PyQt5 ウィンドウ・画面部品①〜⑩の構築と更新、`assets/images/` のお題 PNG 読み込み、カメラ映像表示、Enter / Q キー入力通知、エラー表示 | 太田 | `src/game_logic.py`（型定義のみ）, `PyQt5`, `numpy`, Python 標準ライブラリ |
-| `src/main.py` | 各モジュールの生成・結合、起動時カメラエラー時のゲーム開始抑止、周期更新ループ（`QTimer`）による各フェーズ連携、安全な終了処理 | 太田 | `src/camera.py`, `src/gesture_recognizer.py`, `src/game_logic.py`, `src/gui.py`, `PyQt5`, Python 標準ライブラリ |
+| `src/main.py` | 各モジュールの生成・結合、起動時カメラエラー時のゲーム開始抑止、周期更新ループ（`QTimer`）による各フェーズ連携、安全な終了処理（Windows 環境での `gesture_recognizer` 先行 import 制御を含む） | 太田 | `src/camera.py`, `src/gesture_recognizer.py`（`gui`/`PyQt5` より先に import）, `src/game_logic.py`, `src/gui.py`, `PyQt5`, Python 標準ライブラリ |
 
 ## 3. データ構造
 
@@ -319,6 +320,8 @@ flowchart LR
 - 担当者: 太田
 - 対応REQ: REQ-007 (AC-007-2, AC-007-3)
 
+※ `src/main.py` の実装制約（NFR-001）: `mediapipe==0.10.21` と `PyQt5==5.15.11` を同一プロセスで使用する Windows 環境では、`PyQt5` を `mediapipe` より先に import すると `ImportError: DLL load failed while importing _framework_bindings` が発生する。そのため、`src/main.py` 等で両者を読み込む際は `gesture_recognizer`（`mediapipe`）を `gui`（`PyQt5`）より先に import する。
+
 ### DES-018: `GameController.__init__`（`src/main.py`）
 - シグネチャ: `def __init__(self, camera: CameraCapture, recognizer: GestureRecognizer, logic: GameLogic, window: GameWindow, clock: Callable[[], float] = time.monotonic, tick_interval_ms: int = 33) -> None`
 - 入力 / 出力:
@@ -377,7 +380,7 @@ flowchart LR
   - 入力: なし
   - 出力: `int`（プロセス終了コード）
 - 事前条件 / 事後条件:
-  - 事前条件: なし
+  - 事前条件: Windows 環境対策（NFR-001）として、モジュール読み込み時に `gesture_recognizer`（`mediapipe`）が `gui`（`PyQt5`）より先に import されていること。
   - 事後条件: `QApplication` と各モジュールを生成して `GameController.start()` と `window.show()` を呼び、イベントループ終了後に `shutdown()` を実行して終了コードを返す。
 - 例外: なし
 - 担当者: 太田
@@ -418,7 +421,11 @@ flowchart LR
 ## 7. テスト方針
 
 - **テスト実行コマンド**: `python -m unittest discover -s tests -v`
+- **Windows 環境における `mediapipe` と `PyQt5` の import 順序制約（NFR-001）**:
+  - `mediapipe==0.10.21` と `PyQt5==5.15.11` を同一プロセスで使用する Windows 環境では、`PyQt5` を `mediapipe` より先に import すると `ImportError: DLL load failed while importing _framework_bindings` が発生する。
+  - そのため、テストコード（`tests/test_*.py`）では `python -m unittest discover -s tests -v` 実行時に `tests/test_env.py` の `mediapipe` 検証より先に `PyQt5` が読み込まれないよう、`PyQt5` の import はテストメソッド内で行うか `mediapipe` 読み込み後に実行する構成とする。
 - **単体テスト（自動テスト）の範囲**:
+  - `tests/test_env.py`（開発環境）: `requirements.txt` のバージョン固定と必須 4 ライブラリ（`cv2`, `mediapipe`, `numpy`, `PyQt5`）の import 可否等を検証（NFR-001）。
   - `tests/test_camera.py`（`src/camera.py`）: `cv2.VideoCapture` をモックし、正常オープン・640×480設定・失敗時 `False`・`read_frame()` の配列形式／失敗時 `None`・`release()` 冪等性を検証（REQ-002, REQ-007, NFR-001）。
   - `tests/test_gesture_recognizer.py`（`src/gesture_recognizer.py`）:
     - 合成ランドマーク座標を用いた `classify_hand_landmarks` の全 6 種（右手・左手・回転バリエーション）および規定外ポーズ（親指のみ等）の判定テスト（REQ-002 AC-002-1, AC-002-7）。
@@ -430,7 +437,7 @@ flowchart LR
     - 制限時間 `N * 3.0` 秒の計時開始タイミング・タイムアウト境界（`remaining_time == 0.0`）・誤答時終了・スコア更新および 3 問未満終了時スコア `0`（REQ-003, REQ-005, REQ-006）。
     - 状態遷移・`CAMERA_ERROR` 時開始不可・`Enter`/`start_game` 許可状態の境界テスト（REQ-007, REQ-008）。
   - `tests/test_gui.py` / `tests/test_main.py`（`src/gui.py`, `src/main.py`）:
-    - `QT_QPA_PLATFORM=offscreen` またはモックを用いて、`render()` の各状態表示（回答中お題隠し・認識中ジェスチャー名非表示・常時操作案内表示）、Enter/Q キーイベント、`GameController.start()` のカメラ不可時非開始、`step()` の応答時間（< 200ms）を検証（REQ-001, REQ-006, REQ-007, REQ-008）。
+    - `QT_QPA_PLATFORM=offscreen` またはモックを用いて、`render()` の各状態表示（回答中お題隠し・認識中ジェスチャー名非表示・常時操作案内表示）、Enter/Q キーイベント、`GameController.start()` のカメラ不可時非開始、`step()` の応答時間（< 200ms）を検証（REQ-001, REQ-006, REQ-007, REQ-008, NFR-001）。`PyQt5` の import は上記制約に従いテストメソッド内または `mediapipe` 読み込み後に実行する。
 - **認識性能テスト（NFR-002）**:
   - **テスト画像の置き場所と正解の決め方**: `data/test_images/` に 6 種類のジェスチャー × 各 5 枚 = 計 30 枚の静止画像（右手・左手を含む、屋内通常照明・シンプル背景・カメラ距離 40〜80cm）を配置し、ファイル名または正解ラベル定義ファイル（例: `labels.csv` / JSON）で正解ラベルを管理する。`GestureRecognizer(static_image_mode=True)` で 30 枚を推論し、24 枚以上（80% 以上）一致で合格、種類別正解率も記録する。
   - **推論処理遅延テスト**: 解像度 640×480 の手が映った映像 100 フレームに対し、`recognize(frame_bgr)` 単体の平均処理時間を計測し、100ms 以内であることを確認する（使用 OS・CPU 等を記録）。
@@ -449,7 +456,7 @@ flowchart LR
 | REQ-006（スコア表示） | DES-010, DES-011, DES-012, DES-013, DES-015, DES-016, DES-021 | 全問正解数N更新、初回未クリア0点、ファイル非保存 |
 | REQ-007（操作とエラー処理） | DES-002, DES-004, DES-009, DES-010, DES-011, DES-014, DES-015, DES-016, DES-017, DES-018, DES-019, DES-021, DES-022 | カメラ不可時非開始、Enter開始/再挑戦、Q終了、常時操作案内 |
 | REQ-008（ジェスチャー確定後の応答速度） | DES-012, DES-016, DES-018, DES-020 | 33ms周期ループ＋推論100ms以内で200ms以内遷移を達成 |
-| NFR-001（対応OS） | DES-002, DES-003, DES-004, DES-015, DES-016, DES-018, DES-019, DES-022 | Windows / macOS 両対応の OpenCV・PyQt5 構成 |
+| NFR-001（対応OS） | DES-002, DES-003, DES-004, DES-015, DES-016, DES-018, DES-019, DES-022 | Windows / macOS 両対応の OpenCV・PyQt5 構成（Windows 環境における `mediapipe` 先行 import 制御およびテスト構成を含む） |
 | NFR-002（認識性能） | DES-002, DES-003, DES-005, DES-006, DES-007, DES-012, DES-020 | 640×480、静止画30枚80%以上、推論遅延100ms以内、0.5秒確定 |
 
 ## 9. 設計判断の記録
@@ -461,6 +468,7 @@ flowchart LR
 | 時間管理のテスト容易性 | `GameLogic` が内部で `time.monotonic()` を直接呼ばず、引数 `now: float` で受け取る | `GameLogic` 内で `time.time()` 等を直接呼ぶ | 0.5 秒維持・0.5 秒受付停止・`N * 3.0` 秒境界の単体テストを `sleep` なしで決定論的かつ高速に実行できるため |
 | 複数手検出時の追跡方式 | 前フレームの追跡手中心座標との距離最小（閾値以内）を手掛かりに追跡する | 毎フレーム検出リスト先頭を使う／複雑なオプティカルフローを導入する | MediaPipe Hands のリスト順序はフレーム間で入れ替わるため距離ベースの追跡が必要であり、かつ実装を軽量に保てるため（AC-002-6） |
 | 静止画評価と動的処理の切替 | `GestureRecognizer` に `static_image_mode` 引数と `reset_tracking()` を設ける | 映像専用（`static_image_mode=False` 固定）にする | NFR-002 の静止画 30 枚精度テストでは前フレーム追跡を無効化して各画像を独立評価する必要があるため |
+| Windows 環境における `mediapipe` と `PyQt5` の import 順序（NFR-001） | `src/main.py` 等で両者を読み込む際は `gesture_recognizer`（`mediapipe`）を `gui`（`PyQt5`）より先に import し、テストコード（`tests/test_*.py`）では `unittest discover` 実行時に `test_env.py` の `mediapipe` 検証より先に `PyQt5` が読み込まれないよう、テストメソッド内または `mediapipe` 読み込み後に `PyQt5` を import する | モジュールやテストファイルの先頭で無条件に `PyQt5` を先読みする／`requirements.txt` のライブラリ構成を独断で変更する | `mediapipe==0.10.21` と `PyQt5==5.15.11` を同一プロセスで使用する Windows 環境では、`PyQt5` を `mediapipe` より先に import すると `ImportError: DLL load failed while importing _framework_bindings` が発生するため |
 
 ## 10. 変更履歴
 
@@ -470,3 +478,4 @@ flowchart LR
 | v0.2 | 2026-12-01 | requirements.md v1.0 に基づき、5モジュール分割案、データ構造、公開インタフェース（DES-001〜DES-022）、状態遷移、エラー方針、テスト方針、要求対応表、設計判断を作成 |
 | v1.0 | 2026-12-01 | 担当者を決定 |
 | v1.1 | 2026-12-01 | 第1章・第4章の担当者表記を統一。お題PNG欠損時フォールバックテキスト表示、フレーム取得失敗時（`frame_bgr=None` / `recognition=None`）の扱い、非回答フェーズ中 `remaining_time=0.0` 統一、`reset_tracking()` 呼び出しタイミングを確定 |
+| v1.2 | 2026-12-07 | Windows 環境における `mediapipe==0.10.21` と `PyQt5==5.15.11` の import 順序制約（NFR-001）および `tests/test_*.py` の構成方針を全体構成・モジュール責務・`src/main.py` 公開インタフェース・テスト方針・要求対応表・設計判断の記録に追記 |
