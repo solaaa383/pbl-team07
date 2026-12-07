@@ -1,6 +1,6 @@
 # タスクリスト: ジェスチャー記憶ゲーム
 
-- バージョン: v0.3
+- バージョン: v0.4
 - 対応: requirements.md v1.0 / design.md v1.1
 
 ## 記入ルール
@@ -167,9 +167,9 @@
   - ブランチ: `T-015-integration-test`
   - 対応: REQ-001〜REQ-008, NFR-001, NFR-002 / DES-001〜DES-022
   - 先に完了する必要があるタスク: T-012, T-014
-  - 作業内容: 全モジュール結合状態で `python -m unittest discover -s tests -v`（および `QT_QPA_PLATFORM=offscreen` 環境での実行）を実施し、全自動テストのパスと `docs/specs/trace.md` への対応記録・抜け漏れ確認を行う。
-  - 完了条件: `python -m unittest discover -s tests -v` が失敗・スキップなく全件パスし、`docs/specs/trace.md` に抜けがないこと。
-  - 確認方法: 自動テスト（`python -m unittest discover -s tests -v`）
+  - 作業内容: 全モジュール結合状態で `python -m unittest discover -s tests -v`（`QT_QPA_PLATFORM=offscreen` 環境での実行、および実機カメラ計測時は `RUN_CAMERA_PERF=1` 指定での実行）を実施し、全自動テストのパスと `docs/specs/trace.md` への対応記録・抜け漏れ確認を行う。
+  - 完了条件: 通常実行（`RUN_CAMERA_PERF` 未設定）で `test_REQ_002_NFR_002_camera_latency` を除く全自動テスト（103 件）が失敗なくパスし、`RUN_CAMERA_PERF=1` を指定した実機確認で全件（104 件）が失敗・スキップなくパスし、`docs/specs/trace.md` に抜けがないこと。
+  - 確認方法: 自動テスト（`python -m unittest discover -s tests -v` および `RUN_CAMERA_PERF=1` 指定での実機実行）
   - ファイル: `docs/specs/trace.md`
 
 - [ ] T-016 実機手動テストの実施（Windows / macOS・動的テスト）
@@ -207,3 +207,4 @@
 | v0.1 | | 初版 |
 | v0.2 | 2026-12-01 | requirements.md v1.0 / design.md v0.2 に基づきタスク分解ドラフト（T-001〜T-022）を作成 |
 | v0.3 | 2026-12-01 | design.md v0.3 の合意内容・担当者（牧平・桑内・太田）を反映し、テスト先行＋実装を同一タスクに統合および機能単位分割（T-001〜T-016、M-01〜M-15）へ再構成 |
+| v0.4 | 2026-12-08 | T-015 の作業内容・完了条件・確認方法に `RUN_CAMERA_PERF=1` 指定での実機遅延計測条件を明記（案A反映） |
