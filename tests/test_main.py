@@ -1,15 +1,26 @@
-"""T-011 GameController 起動・終了・main の仕様テスト（REQ-006, REQ-007, REQ-008, NFR-001 / DES-018, DES-019, DES-021, DES-022）。"""
+"""T-011・T-012 GameController ライフサイクルおよび step 制御ループの仕様テスト（REQ-002, REQ-005, REQ-006, REQ-007, REQ-008, NFR-001, NFR-002 / DES-018〜DES-022）。"""
 
 import ast
 import os
 from pathlib import Path
+import random
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import Mock, patch
 
-from src.game_logic import GameLogic, GamePhase
+import numpy as np
+
+from src.game_logic import (
+    GameLogic,
+    GameOverReason,
+    GamePhase,
+    GestureType,
+    RecognitionResult,
+    RecognitionStatus,
+)
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 ASSETS_IMAGES_DIR = ROOT_DIR / "assets" / "images"
@@ -386,6 +397,420 @@ class TestMainLifecycle(unittest.TestCase):
         fake_window.show.assert_called_once_with()
         fake_app.exec_.assert_called_once_with()
         fake_controller.shutdown.assert_called_once_with()
+
+
+class TestMainStep(unittest.TestCase):
+    """T-012: GameController.step 制御ループの単体テスト（REQ-002, REQ-005, REQ-008, NFR-002 / DES-020）。"""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        # Windows 環境制約（NFR-001）に従い、PyQt5 読み込み前に mediapipe を読み込める状態を維持する
+        import mediapipe  # noqa: F401
+
+        cls.app = _ensure_qapplication()
+
+    def tearDown(self) -> None:
+        self.app.processEvents()
+
+    def _create_window(self):
+        from src.gui import GameWindow
+
+        window = GameWindow(assets_dir=ASSETS_IMAGES_DIR)
+        self.addCleanup(window.close)
+        self.addCleanup(window.deleteLater)
+        return window
+
+    @staticmethod
+    def _make_dummy_frame() -> np.ndarray:
+        return np.zeros((480, 640, 3), dtype=np.uint8)
+
+    def _advance_prompts_via_step(
+        self,
+        controller,
+        logic: GameLogic,
+        set_now,
+        start_now: float,
+    ) -> tuple[float, list[GestureType]]:
+        """お題提示フェーズを step() で進め、提示されたお題列と ANSWERING 到達時刻を返す。"""
+        now = start_now
+        prompts: list[GestureType] = []
+        last_prompt_index = -1
+
+        for _ in range(50):
+            snap = logic.get_snapshot()
+            if snap.phase == GamePhase.ANSWERING:
+                return now, prompts
+            if (
+                snap.phase == GamePhase.SHOWING_PROMPT
+                and snap.current_prompt is not None
+                and snap.current_prompt_index != last_prompt_index
+            ):
+                prompts.append(snap.current_prompt)
+                last_prompt_index = snap.current_prompt_index
+
+            now += 0.5
+            set_now(now)
+            controller.step()
+
+        self.fail("お題提示フェーズから ANSWERING へ遷移しませんでした。")
+
+    def test_req_002_req_005_step_skips_recognize_outside_answering_and_cooldown(self) -> None:
+        """REQ-002, REQ-005 / DES-020: ANSWERING と COOLDOWN 以外のフェーズでは recognize() と reset_tracking() を呼ばないことを確認する。"""
+        from src.main import GameController
+
+        frame = self._make_dummy_frame()
+        non_answering_phases = (
+            GamePhase.IDLE,
+            GamePhase.SHOWING_PROMPT,
+            GamePhase.PROMPT_BLANK,
+            GamePhase.ROUND_CLEAR,
+            GamePhase.GAME_OVER,
+            GamePhase.CAMERA_ERROR,
+        )
+
+        for phase in non_answering_phases:
+            with self.subTest(phase=phase):
+                now = 10.0
+                camera = Mock()
+                camera.read_frame.return_value = frame
+                recognizer = Mock()
+                logic = Mock()
+                current_snap = Mock(phase=phase)
+                next_snap = Mock(phase=phase)
+                logic.get_snapshot.return_value = current_snap
+                logic.update.return_value = next_snap
+                window = Mock()
+
+                controller = GameController(
+                    camera=camera,
+                    recognizer=recognizer,
+                    logic=logic,
+                    window=window,
+                    clock=lambda: now,
+                )
+                controller.step()
+
+                camera.read_frame.assert_called_once_with()
+                recognizer.reset_tracking.assert_not_called()
+                recognizer.recognize.assert_not_called()
+                logic.update.assert_called_once_with(10.0, None)
+                window.render.assert_called_once_with(next_snap, frame)
+
+    def test_req_002_req_005_step_resets_tracking_once_per_round_and_recognizes_in_answering_and_cooldown(
+        self,
+    ) -> None:
+        """REQ-002 AC-002-6, REQ-005 / DES-020: 各ラウンド最初の recognize() 直前に1回だけ reset_tracking() を呼び、COOLDOWN→ANSWERING ではリセットしないことを確認する。"""
+        from src.main import GameController
+
+        now = 0.0
+        frame = self._make_dummy_frame()
+        camera = Mock()
+        camera.open.return_value = True
+        camera.read_frame.return_value = frame
+
+        call_log: list[str] = []
+        current_recognition = RecognitionResult(RecognitionStatus.NO_HAND)
+
+        recognizer = Mock()
+        recognizer.reset_tracking.side_effect = lambda: call_log.append("reset_tracking")
+
+        def _fake_recognize(img: np.ndarray) -> RecognitionResult:
+            self.assertIs(img, frame)
+            call_log.append("recognize")
+            return current_recognition
+
+        recognizer.recognize.side_effect = _fake_recognize
+
+        logic = GameLogic(rng=random.Random(42))
+        window = self._create_window()
+        controller = GameController(
+            camera=camera,
+            recognizer=recognizer,
+            logic=logic,
+            window=window,
+            clock=lambda: now,
+        )
+        self.addCleanup(controller.shutdown)
+        self.assertIs(controller.start(), True)
+
+        # ゲーム開始（Round 1: 3問）
+        def _set_now(val: float) -> None:
+            nonlocal now
+            now = val
+
+        logic.start_game(now)
+        now, prompts_r1 = self._advance_prompts_via_step(controller, logic, _set_now, now)
+        self.assertEqual(len(prompts_r1), 3)
+        self.assertEqual(call_log, [], "お題提示中は reset_tracking/recognize を呼ばないこと")
+
+        # Round 1 ANSWERING の最初の step(): reset_tracking -> recognize の順に1回ずつ呼ばれる
+        current_recognition = RecognitionResult(
+            RecognitionStatus.VALID, prompts_r1[0], (0.5, 0.5)
+        )
+        now += 0.1
+        controller.step()
+        self.assertEqual(call_log, ["reset_tracking", "recognize"])
+
+        # 0.5秒維持完了で 1問目確定 -> COOLDOWN へ遷移（reset_tracking は増えない）
+        now += 0.5
+        controller.step()
+        self.assertEqual(logic.get_snapshot().phase, GamePhase.COOLDOWN)
+        self.assertEqual(recognizer.reset_tracking.call_count, 1)
+
+        # COOLDOWN 中も recognize() は呼ばれるが reset_tracking() は呼ばれない
+        call_count_before_cooldown = len(call_log)
+        now += 0.2
+        controller.step()
+        self.assertEqual(logic.get_snapshot().phase, GamePhase.COOLDOWN)
+        self.assertEqual(call_log[call_count_before_cooldown:], ["recognize"])
+        self.assertEqual(recognizer.reset_tracking.call_count, 1)
+
+        # COOLDOWN 終了 -> 同一ラウンド内で ANSWERING へ戻る（reset_tracking() は呼ばない）
+        current_recognition = RecognitionResult(
+            RecognitionStatus.VALID, prompts_r1[1], (0.5, 0.5)
+        )
+        now += 0.3
+        controller.step()
+        self.assertEqual(logic.get_snapshot().phase, GamePhase.ANSWERING)
+        self.assertEqual(recognizer.reset_tracking.call_count, 1)
+
+        # 2問目・3問目を正解して ROUND_CLEAR へ
+        now += 0.5
+        controller.step()
+        self.assertEqual(logic.get_snapshot().phase, GamePhase.COOLDOWN)
+        now += 0.5
+        controller.step()
+        self.assertEqual(logic.get_snapshot().phase, GamePhase.ANSWERING)
+
+        current_recognition = RecognitionResult(
+            RecognitionStatus.VALID, prompts_r1[2], (0.5, 0.5)
+        )
+        now += 0.1
+        controller.step()
+        now += 0.5
+        controller.step()
+        self.assertEqual(logic.get_snapshot().phase, GamePhase.ROUND_CLEAR)
+        self.assertEqual(recognizer.reset_tracking.call_count, 1)
+
+        # ROUND_CLEAR 待機中は recognize() / reset_tracking() を呼ばない
+        count_at_clear = len(call_log)
+        now += 0.5
+        controller.step()
+        self.assertEqual(len(call_log), count_at_clear)
+
+        # 2.0秒経過 -> Round 2 (4問) 開始
+        now += 1.5
+        controller.step()
+        self.assertEqual(logic.get_snapshot().phase, GamePhase.SHOWING_PROMPT)
+        self.assertEqual(logic.get_snapshot().prompts_count, 4)
+
+        now, prompts_r2 = self._advance_prompts_via_step(controller, logic, _set_now, now)
+        self.assertEqual(len(prompts_r2), 4)
+        self.assertEqual(recognizer.reset_tracking.call_count, 1)
+
+        # Round 2 ANSWERING の最初の step() で 2回目の reset_tracking -> recognize が呼ばれる
+        before_r2_answer = len(call_log)
+        current_recognition = RecognitionResult(
+            RecognitionStatus.VALID, prompts_r2[0], (0.5, 0.5)
+        )
+        now += 0.1
+        controller.step()
+        self.assertEqual(call_log[before_r2_answer:], ["reset_tracking", "recognize"])
+        self.assertEqual(recognizer.reset_tracking.call_count, 2)
+
+    def test_req_002_req_005_step_handles_none_frame_and_resumes_normal_processing(self) -> None:
+        """REQ-002, REQ-005 / DES-020: frame_bgr=None 時は recognize() を呼ばず recognition=None を渡し、復帰後は通常処理へ戻ることを確認する。"""
+        from src.main import GameController
+
+        now = 0.0
+        valid_frame = self._make_dummy_frame()
+        camera = Mock()
+        camera.open.return_value = True
+        camera.read_frame.return_value = valid_frame
+
+        call_log: list[str] = []
+        recognizer = Mock()
+        recognizer.reset_tracking.side_effect = lambda: call_log.append("reset_tracking")
+        logic = GameLogic(rng=random.Random(7))
+        window = self._create_window()
+
+        controller = GameController(
+            camera=camera,
+            recognizer=recognizer,
+            logic=logic,
+            window=window,
+            clock=lambda: now,
+        )
+        self.addCleanup(controller.shutdown)
+        self.assertIs(controller.start(), True)
+
+        def _set_now(val: float) -> None:
+            nonlocal now
+            now = val
+
+        logic.start_game(now)
+        now, prompts = self._advance_prompts_via_step(controller, logic, _set_now, now)
+
+        def _recognize_first(img: np.ndarray) -> RecognitionResult:
+            call_log.append("recognize")
+            return RecognitionResult(RecognitionStatus.VALID, prompts[0], (0.5, 0.5))
+
+        recognizer.recognize.side_effect = _recognize_first
+
+        # 1. ANSWERING 突入直後に frame_bgr=None: recognize/reset_tracking は呼ばれず、UI に欠損案内が出る
+        camera.read_frame.return_value = None
+        now += 0.2
+        with patch.object(logic, "update", wraps=logic.update) as update_spy:
+            controller.step()
+
+        update_spy.assert_called_once_with(now, None)
+        recognizer.recognize.assert_not_called()
+        recognizer.reset_tracking.assert_not_called()
+        self.assertEqual(logic.get_snapshot().phase, GamePhase.ANSWERING)
+        self.assertEqual(window.camera_label.text(), "映像を取得できません")
+
+        # 2. 映像復帰後の最初の有効フレーム: reset_tracking -> recognize が1回だけ実行される
+        camera.read_frame.return_value = valid_frame
+        now += 0.1
+        controller.step()
+        self.assertEqual(call_log, ["reset_tracking", "recognize"])
+
+        # 3. 回答途中で再度 frame_bgr=None（0.3秒維持後に欠落）: recognize されず維持時間のみリセット、残り時間は進む
+        now += 0.3
+        controller.step()
+        prev_remaining = logic.get_snapshot().remaining_time
+
+        camera.read_frame.return_value = None
+        now += 0.2
+        with patch.object(logic, "update", wraps=logic.update) as update_spy:
+            controller.step()
+
+        update_spy.assert_called_once_with(now, None)
+        self.assertEqual(recognizer.recognize.call_count, 2)
+        self.assertLess(logic.get_snapshot().remaining_time, prev_remaining)
+        self.assertEqual(logic.get_snapshot().phase, GamePhase.ANSWERING)
+        self.assertEqual(window.camera_label.text(), "映像を取得できません")
+
+        # 4. 再復帰後は同一ラウンド内のため追加の reset_tracking なしで通常処理に戻り、0.5秒維持で確定する
+        camera.read_frame.return_value = valid_frame
+        now += 0.1
+        controller.step()
+        self.assertEqual(recognizer.reset_tracking.call_count, 1)
+        self.assertEqual(recognizer.recognize.call_count, 3)
+
+        # 欠落前に 0.3秒維持していてもリセットされているため、復帰後 0.3秒時点ではまだ確定しない
+        now += 0.3
+        controller.step()
+        self.assertEqual(logic.get_snapshot().phase, GamePhase.ANSWERING)
+
+        # 復帰から 0.5秒維持で確定して COOLDOWN へ遷移する
+        now += 0.2
+        controller.step()
+        self.assertEqual(logic.get_snapshot().phase, GamePhase.COOLDOWN)
+
+    def test_req_002_req_007_step_resets_tracking_again_after_game_over_restart(self) -> None:
+        """REQ-002 AC-002-6, REQ-007 AC-007-2 / DES-020: ゲームオーバー後の再挑戦でも最初の recognize() 直前に reset_tracking() が呼ばれることを確認する。"""
+        from src.main import GameController
+
+        now = 0.0
+        frame = self._make_dummy_frame()
+        camera = Mock()
+        camera.open.return_value = True
+        camera.read_frame.return_value = frame
+
+        recognizer = Mock()
+        logic = GameLogic(rng=random.Random(1))
+        window = self._create_window()
+        controller = GameController(
+            camera=camera,
+            recognizer=recognizer,
+            logic=logic,
+            window=window,
+            clock=lambda: now,
+        )
+        self.addCleanup(controller.shutdown)
+        self.assertIs(controller.start(), True)
+
+        def _set_now(val: float) -> None:
+            nonlocal now
+            now = val
+
+        # 1ゲーム目: 誤答で GAME_OVER
+        logic.start_game(now)
+        now, prompts_1 = self._advance_prompts_via_step(controller, logic, _set_now, now)
+        wrong_gesture = next(g for g in GestureType if g != prompts_1[0])
+        recognizer.recognize.return_value = RecognitionResult(
+            RecognitionStatus.VALID, wrong_gesture, (0.5, 0.5)
+        )
+
+        now += 0.1
+        controller.step()
+        self.assertEqual(recognizer.reset_tracking.call_count, 1)
+        now += 0.5
+        controller.step()
+        self.assertEqual(logic.get_snapshot().phase, GamePhase.GAME_OVER)
+        self.assertEqual(logic.get_snapshot().game_over_reason, GameOverReason.WRONG_ANSWER)
+
+        # Enter 再挑戦コールバック経由で 2ゲーム目開始
+        now += 1.0
+        controller._handle_start()
+        now, prompts_2 = self._advance_prompts_via_step(controller, logic, _set_now, now)
+        recognizer.recognize.return_value = RecognitionResult(
+            RecognitionStatus.VALID, prompts_2[0], (0.5, 0.5)
+        )
+
+        now += 0.1
+        controller.step()
+        self.assertEqual(recognizer.reset_tracking.call_count, 2)
+
+    def test_req_008_nfr_002_step_completes_within_200ms_and_updates_ui_on_confirmation(self) -> None:
+        """REQ-008 AC-008-1, NFR-002 / DES-020: 回答確定時の step() が 200ms 以内に render まで完了し次フェーズを画面反映することを確認する。"""
+        from src.main import GameController
+
+        now = 0.0
+        frame = self._make_dummy_frame()
+        camera = Mock()
+        camera.open.return_value = True
+        camera.read_frame.return_value = frame
+
+        recognizer = Mock()
+        logic = GameLogic(rng=random.Random(123))
+        window = self._create_window()
+        controller = GameController(
+            camera=camera,
+            recognizer=recognizer,
+            logic=logic,
+            window=window,
+            clock=lambda: now,
+        )
+        self.addCleanup(controller.shutdown)
+        self.assertIs(controller.start(), True)
+
+        def _set_now(val: float) -> None:
+            nonlocal now
+            now = val
+
+        logic.start_game(now)
+        now, prompts = self._advance_prompts_via_step(controller, logic, _set_now, now)
+        recognizer.recognize.return_value = RecognitionResult(
+            RecognitionStatus.VALID, prompts[0], (0.5, 0.5)
+        )
+
+        # ポーズ維持開始
+        now += 0.1
+        controller.step()
+        self.assertEqual(logic.get_snapshot().phase, GamePhase.ANSWERING)
+
+        # 0.5秒経過による回答確定〜UI描画までの1周期が 200ms 未満であること
+        now += 0.5
+        t_start = time.perf_counter()
+        controller.step()
+        elapsed_ms = (time.perf_counter() - t_start) * 1000.0
+
+        self.assertLess(elapsed_ms, 200.0)
+        self.assertEqual(logic.get_snapshot().phase, GamePhase.COOLDOWN)
+        self.assertIn("受付停止中", window.guidance_label.text())
+        self.assertIn("2 / 3 問目", window.progress_label.text())
 
 
 if __name__ == "__main__":
