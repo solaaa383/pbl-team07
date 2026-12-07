@@ -1,10 +1,11 @@
-"""PyQt5 を用いたジェスチャー記憶ゲームの GUI ウィンドウモジュール（design.md DES-015, DES-017）。"""
+"""PyQt5 を用いたジェスチャー記憶ゲームの GUI ウィンドウモジュール（design.md DES-015, DES-016, DES-017）。"""
 
 from pathlib import Path
 from typing import Callable
 
+import numpy as np
 from PyQt5.QtCore import Qt
-from PyQt5.QtGui import QKeyEvent, QPixmap
+from PyQt5.QtGui import QImage, QKeyEvent, QPixmap
 from PyQt5.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -14,9 +15,18 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
-from src.game_logic import GestureType
+from src.game_logic import GameOverReason, GamePhase, GameSnapshot, GestureType
 
 _SHORTCUT_GUIDANCE_TEXT = "Enter: 開始・再挑戦 / Q: 終了"
+_CAMERA_UNAVAILABLE_TEXT = "映像を取得できません"
+_DEFAULT_CAMERA_ERROR_TEXT = (
+    "カメラを使用できません。接続・権限を確認して Q キーで終了してください。"
+)
+
+_GAME_OVER_REASON_TEXTS: dict[GameOverReason, str] = {
+    GameOverReason.WRONG_ANSWER: "誤答",
+    GameOverReason.TIMEOUT: "時間切れ",
+}
 
 _GESTURE_FINGER_DESCRIPTIONS: dict[GestureType, str] = {
     GestureType.ROCK: "すべての指を曲げる",
@@ -186,3 +196,182 @@ class GameWindow(QWidget):
             return
 
         super().keyPressEvent(event)
+
+    def render(self, snapshot: GameSnapshot, frame_bgr: np.ndarray | None) -> None:
+        """ゲーム状態スナップショットとカメラ映像（BGR）に応じて画面表示を更新する。"""
+        self._render_prompt(snapshot)
+        self._render_status_and_guidance(snapshot)
+        self._render_remaining_time(snapshot)
+        self._render_error(snapshot)
+        self._render_camera_frame(frame_bgr)
+
+    def _render_prompt(self, snapshot: GameSnapshot) -> None:
+        """お題提示中のみ画像・名前（または代替テキスト）を表示し、それ以外は隠す。"""
+        if snapshot.phase == GamePhase.SHOWING_PROMPT and snapshot.current_prompt is not None:
+            gesture = snapshot.current_prompt
+            pixmap = self.gesture_pixmaps.get(gesture)
+            if pixmap is not None and not pixmap.isNull():
+                self.prompt_name_label.setText(gesture.display_name)
+                self.prompt_name_label.show()
+
+                target_size = self.prompt_image_label.size()
+                if (
+                    target_size.width() < self.prompt_image_label.minimumWidth()
+                    or target_size.height() < self.prompt_image_label.minimumHeight()
+                ):
+                    target_size = self.prompt_image_label.minimumSize()
+                scaled = pixmap.scaled(
+                    target_size, Qt.KeepAspectRatio, Qt.SmoothTransformation
+                )
+                self.prompt_image_label.setText("")
+                self.prompt_image_label.setPixmap(scaled)
+                self.prompt_image_label.show()
+            else:
+                fallback_text = self.gesture_fallback_texts.get(
+                    gesture, _build_fallback_text(gesture)
+                )
+                self.prompt_name_label.setText(fallback_text)
+                self.prompt_name_label.show()
+                self.prompt_image_label.clear()
+                self.prompt_image_label.hide()
+            return
+
+        self.prompt_name_label.setText("")
+        self.prompt_name_label.hide()
+        self.prompt_image_label.clear()
+        self.prompt_image_label.hide()
+
+    def _render_status_and_guidance(self, snapshot: GameSnapshot) -> None:
+        """進行表示・入力案内・結果表示をフェーズと終了理由に従って更新する。"""
+        phase = snapshot.phase
+
+        if phase == GamePhase.IDLE:
+            self.progress_label.setText("待機中")
+            self.guidance_label.setText("Enter キーで開始してください")
+            self.result_label.setText("")
+            return
+
+        if phase == GamePhase.SHOWING_PROMPT:
+            self.progress_label.setText(
+                f"お題数: {snapshot.prompts_count} / "
+                f"提示中: {snapshot.current_prompt_index + 1} / {snapshot.prompts_count}"
+            )
+            self.guidance_label.setText("お題を覚えてください")
+            self.result_label.setText(f"スコア: {snapshot.score}")
+            return
+
+        if phase == GamePhase.PROMPT_BLANK:
+            self.progress_label.setText(
+                f"お題数: {snapshot.prompts_count} / 次のお題を準備中..."
+            )
+            self.guidance_label.setText("お題を覚えてください")
+            self.result_label.setText(f"スコア: {snapshot.score}")
+            return
+
+        if phase == GamePhase.ANSWERING:
+            self.progress_label.setText(
+                f"お題数: {snapshot.prompts_count} / "
+                f"回答中: {snapshot.answer_index + 1} / {snapshot.prompts_count} 問目"
+            )
+            self.guidance_label.setText(
+                "回答受付中：同じポーズを 0.5 秒維持してください"
+            )
+            self.result_label.setText(f"スコア: {snapshot.score}")
+            return
+
+        if phase == GamePhase.COOLDOWN:
+            self.progress_label.setText(
+                f"お題数: {snapshot.prompts_count} / "
+                f"回答中: {snapshot.answer_index + 1} / {snapshot.prompts_count} 問目"
+            )
+            self.guidance_label.setText(
+                "受付停止中：次のポーズを準備してください"
+            )
+            self.result_label.setText(f"スコア: {snapshot.score}")
+            return
+
+        if phase == GamePhase.ROUND_CLEAR:
+            self.progress_label.setText(
+                f"お題数: {snapshot.prompts_count} / 全問正解！"
+            )
+            self.guidance_label.setText("クリア！次のラウンドを準備しています...")
+            self.result_label.setText(f"クリア！ スコア: {snapshot.score}")
+            return
+
+        if phase == GamePhase.GAME_OVER:
+            reason_text = _GAME_OVER_REASON_TEXTS.get(snapshot.game_over_reason)
+            reason_suffix = f"（{reason_text}）" if reason_text else ""
+            progress_text = (
+                f"お題数: {snapshot.prompts_count} / 終了"
+                if snapshot.prompts_count > 0
+                else "終了"
+            )
+            self.progress_label.setText(progress_text)
+            self.guidance_label.setText("Enter キーで再挑戦 / Q キーで終了")
+            self.result_label.setText(
+                f"ゲームオーバー{reason_suffix} スコア: {snapshot.score}"
+            )
+            return
+
+        if phase == GamePhase.CAMERA_ERROR:
+            self.progress_label.setText("エラー")
+            self.guidance_label.setText("カメラを確認して Q キーで終了してください")
+            self.result_label.setText("")
+
+    def _render_remaining_time(self, snapshot: GameSnapshot) -> None:
+        """回答計時中（ANSWERING / COOLDOWN）のみ残り時間とバーを表示する。"""
+        if snapshot.phase in (GamePhase.ANSWERING, GamePhase.COOLDOWN):
+            remaining = max(0.0, snapshot.remaining_time)
+            total = snapshot.total_time_limit
+            ratio = max(0.0, min(1.0, remaining / total)) if total > 0.0 else 0.0
+            self.remaining_time_bar.setValue(int(round(ratio * 1000)))
+            self.remaining_time_bar.show()
+            self.remaining_time_label.setText(f"残り時間: {remaining:.1f} 秒")
+            self.remaining_time_label.show()
+            return
+
+        self.remaining_time_bar.setValue(0)
+        self.remaining_time_bar.hide()
+        self.remaining_time_label.setText("")
+        self.remaining_time_label.hide()
+
+    def _render_error(self, snapshot: GameSnapshot) -> None:
+        """カメラエラー時のみエラー表示領域にメッセージを表示する。"""
+        if snapshot.phase == GamePhase.CAMERA_ERROR:
+            message = snapshot.error_message or _DEFAULT_CAMERA_ERROR_TEXT
+            self.error_label.setText(message)
+            self.error_label.show()
+            return
+
+        self.error_label.setText("")
+        self.error_label.hide()
+
+    def _render_camera_frame(self, frame_bgr: np.ndarray | None) -> None:
+        """BGR カメラ映像を RGB888 変換して描画し、無効時は代替メッセージを表示する。"""
+        if (
+            frame_bgr is None
+            or frame_bgr.ndim != 3
+            or frame_bgr.shape[2] != 3
+            or frame_bgr.dtype != np.uint8
+            or frame_bgr.size == 0
+        ):
+            self.camera_label.clear()
+            self.camera_label.setText(_CAMERA_UNAVAILABLE_TEXT)
+            return
+
+        height, width, _ = frame_bgr.shape
+        rgb = np.ascontiguousarray(frame_bgr[:, :, ::-1])
+        qimage = QImage(rgb.data, width, height, 3 * width, QImage.Format_RGB888)
+        pixmap = QPixmap.fromImage(qimage)
+
+        target_size = self.camera_label.size()
+        if (
+            target_size.width() >= self.camera_label.minimumWidth()
+            and target_size.height() >= self.camera_label.minimumHeight()
+        ):
+            pixmap = pixmap.scaled(
+                target_size, Qt.KeepAspectRatio, Qt.SmoothTransformation
+            )
+
+        self.camera_label.setText("")
+        self.camera_label.setPixmap(pixmap)
