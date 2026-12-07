@@ -8,6 +8,9 @@ import random
 INITIAL_PROMPT_COUNT = 3
 PROMPT_DISPLAY_SECONDS = 1.0
 PROMPT_BLANK_SECONDS = 0.5
+HOLD_SECONDS = 0.5
+COOLDOWN_SECONDS = 0.5
+ROUND_CLEAR_SECONDS = 2.0
 TIME_LIMIT_PER_PROMPT_SECONDS = 3.0
 _TIME_EPSILON = 1e-9
 
@@ -98,7 +101,7 @@ class GameSnapshot:
 
 
 class GameLogic:
-    """ゲームの進行状態とお題提示フローを管理するロジッククラス。"""
+    """ゲームの進行状態・回答判定・スコア管理を行うロジッククラス。"""
 
     def __init__(self, rng: random.Random | None = None) -> None:
         self._rng = rng if rng is not None else random.Random()
@@ -111,6 +114,14 @@ class GameLogic:
         self._game_over_reason = GameOverReason.NONE
         self._error_message = ""
         self._phase_started_at = 0.0
+        self._answering_started_at = 0.0
+        self._candidate_gesture: GestureType | None = None
+        self._hold_started_at: float | None = None
+
+    def _reset_hold(self) -> None:
+        """ポーズ維持計測の状態を初期化する。"""
+        self._candidate_gesture = None
+        self._hold_started_at = None
 
     def start_game(self, now: float) -> GameSnapshot:
         """開始可能な状態であれば初期3個のお題を生成してゲームを開始する。"""
@@ -127,12 +138,12 @@ class GameLogic:
         self._game_over_reason = GameOverReason.NONE
         self._error_message = ""
         self._phase_started_at = now
+        self._answering_started_at = 0.0
+        self._reset_hold()
         return self.get_snapshot()
 
     def update(self, now: float, recognition: RecognitionResult | None = None) -> GameSnapshot:
         """経過時刻と認識結果に応じてゲーム状態を更新する。"""
-        del recognition  # T-005 で回答評価に使用する
-
         if self._phase == GamePhase.SHOWING_PROMPT:
             if (now - self._phase_started_at) + _TIME_EPSILON >= PROMPT_DISPLAY_SECONDS:
                 if self._current_prompt_index >= len(self._prompts) - 1:
@@ -140,6 +151,8 @@ class GameLogic:
                     self._answer_index = 0
                     self._remaining_time = len(self._prompts) * TIME_LIMIT_PER_PROMPT_SECONDS
                     self._phase_started_at = now
+                    self._answering_started_at = now
+                    self._reset_hold()
                 else:
                     self._phase = GamePhase.PROMPT_BLANK
                     self._remaining_time = 0.0
@@ -150,8 +163,83 @@ class GameLogic:
                 self._phase = GamePhase.SHOWING_PROMPT
                 self._remaining_time = 0.0
                 self._phase_started_at = now
+        elif self._phase == GamePhase.ANSWERING:
+            if not self._check_timeout(now):
+                self._evaluate_answering(now, recognition)
+        elif self._phase == GamePhase.COOLDOWN:
+            if (
+                not self._check_timeout(now)
+                and (now - self._phase_started_at) + _TIME_EPSILON >= COOLDOWN_SECONDS
+            ):
+                self._phase = GamePhase.ANSWERING
+                self._phase_started_at = now
+                self._reset_hold()
+                self._evaluate_answering(now, recognition)
+        elif self._phase == GamePhase.ROUND_CLEAR:
+            if (now - self._phase_started_at) + _TIME_EPSILON >= ROUND_CLEAR_SECONDS:
+                self._prompts.append(self._rng.choice(list(GestureType)))
+                self._phase = GamePhase.SHOWING_PROMPT
+                self._current_prompt_index = 0
+                self._answer_index = 0
+                self._remaining_time = 0.0
+                self._phase_started_at = now
+                self._answering_started_at = 0.0
+                self._reset_hold()
 
         return self.get_snapshot()
+
+    def _check_timeout(self, now: float) -> bool:
+        """残り時間を更新し、0秒到達時は GAME_OVER(TIMEOUT) へ遷移して True を返す。"""
+        total_limit = len(self._prompts) * TIME_LIMIT_PER_PROMPT_SECONDS
+        elapsed = max(0.0, now - self._answering_started_at)
+        remaining = total_limit - elapsed
+        if remaining <= _TIME_EPSILON:
+            self._phase = GamePhase.GAME_OVER
+            self._game_over_reason = GameOverReason.TIMEOUT
+            self._remaining_time = 0.0
+            self._phase_started_at = now
+            self._reset_hold()
+            return True
+        self._remaining_time = remaining
+        return False
+
+    def _evaluate_answering(self, now: float, recognition: RecognitionResult | None) -> None:
+        """ANSWERING 中の認識結果を評価し、0.5秒維持確定で正誤判定を行う。"""
+        if (
+            recognition is None
+            or recognition.status != RecognitionStatus.VALID
+            or recognition.gesture is None
+        ):
+            self._reset_hold()
+            return
+
+        gesture = recognition.gesture
+        if gesture != self._candidate_gesture or self._hold_started_at is None:
+            self._candidate_gesture = gesture
+            self._hold_started_at = now
+            return
+
+        if (now - self._hold_started_at) + _TIME_EPSILON < HOLD_SECONDS:
+            return
+
+        # 0.5秒連続維持で回答確定
+        self._reset_hold()
+        expected = self._prompts[self._answer_index]
+        if gesture == expected:
+            if self._answer_index < len(self._prompts) - 1:
+                self._answer_index += 1
+                self._phase = GamePhase.COOLDOWN
+                self._phase_started_at = now
+            else:
+                self._score = len(self._prompts)
+                self._phase = GamePhase.ROUND_CLEAR
+                self._remaining_time = 0.0
+                self._phase_started_at = now
+        else:
+            self._phase = GamePhase.GAME_OVER
+            self._game_over_reason = GameOverReason.WRONG_ANSWER
+            self._remaining_time = 0.0
+            self._phase_started_at = now
 
     def get_snapshot(self) -> GameSnapshot:
         """現在のゲーム状態の不変スナップショットを返す。"""
