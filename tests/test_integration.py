@@ -172,11 +172,16 @@ class TestFullModuleIntegration(unittest.TestCase):
 
         gesture_names = tuple(g.display_name for g in GestureType)
         ui_labels = (
+            window.score_title_label,
             window.progress_label,
             window.result_label,
             window.guidance_label,
+            window.guidance_sub_label,
             window.error_label,
             window.prompt_name_label,
+            window.prompt_finger_label,
+            window.prompt_hint_label,
+            window.prompt_note_label,
             window.remaining_time_label,
             window.shortcut_label,
         )
@@ -218,7 +223,8 @@ class TestFullModuleIntegration(unittest.TestCase):
             else:
                 self.assertEqual(after_confirm.phase, GamePhase.ROUND_CLEAR)
                 self.assertEqual(after_confirm.score, 3)
-                self.assertIn("クリア！", window.result_label.text())
+                self.assertIn("クリア！", window.guidance_label.text())
+                self.assertEqual(window.result_label.text(), "3")
 
         # クリア 2.0 秒経過で Round 2（お題数4・制限時間12.0秒）が追加した末尾1個のみ提示される
         set_now(get_now() + 2.0)
@@ -229,10 +235,10 @@ class TestFullModuleIntegration(unittest.TestCase):
         self.assertEqual(r2_snap.current_prompt_index, 3)
         self.assertEqual(r2_snap.current_prompt, GestureType.TWO)
         self.assertEqual(r2_snap.total_time_limit, 12.0)
-        self.assertIn("お題数: 4", window.progress_label.text())
-        self.assertIn("4 / 4", window.progress_label.text())
+        self.assertEqual(window.guidance_label.text(), "追加のお題を覚えてください")
+        self.assertEqual(window.progress_label.text(), "提示：4 / 4")
 
-        # 1.0 秒表示後に空白なしで即 ANSWERING へ遷移し、先頭（1/4問目）から制限時間12.0秒で回答開始する
+        # 1.0 秒表示後に空白なしで即 ANSWERING へ遷移し、先頭（1/4）から制限時間12.0秒で回答開始する
         set_now(get_now() + 1.0)
         controller.step()
         r2_ans_snap = logic.get_snapshot()
@@ -240,7 +246,7 @@ class TestFullModuleIntegration(unittest.TestCase):
         self.assertEqual(r2_ans_snap.prompts_count, 4)
         self.assertEqual(r2_ans_snap.answer_index, 0)
         self.assertAlmostEqual(r2_ans_snap.remaining_time, 12.0, places=6)
-        self.assertIn("1 / 4 問目", window.progress_label.text())
+        self.assertEqual(window.progress_label.text(), "回答：1 / 4")
         self.assertIn("12.0", window.remaining_time_label.text())
 
         # Q キー終了時にリソース解放され、ファイルを保存しないこと
@@ -307,8 +313,9 @@ class TestFullModuleIntegration(unittest.TestCase):
         self.assertEqual(go_wrong.phase, GamePhase.GAME_OVER)
         self.assertEqual(go_wrong.game_over_reason, GameOverReason.WRONG_ANSWER)
         self.assertEqual(go_wrong.score, 0)
-        self.assertIn("ゲームオーバー", window.result_label.text())
-        self.assertIn("誤答", window.result_label.text())
+        self.assertIn("ゲームオーバー", window.guidance_label.text())
+        self.assertIn("誤答", window.guidance_label.text())
+        self.assertEqual(window.result_label.text(), "0")
 
         # Enter で再挑戦し、手未検出のまま制限時間到達で GAME_OVER(TIMEOUT)
         QTest.keyClick(window, Qt.Key_Return)
@@ -321,7 +328,7 @@ class TestFullModuleIntegration(unittest.TestCase):
         go_timeout = logic.get_snapshot()
         self.assertEqual(go_timeout.phase, GamePhase.GAME_OVER)
         self.assertEqual(go_timeout.game_over_reason, GameOverReason.TIMEOUT)
-        self.assertIn("時間切れ", window.result_label.text())
+        self.assertIn("時間切れ", window.guidance_label.text())
 
         # 起動時カメラエラー時はゲームを開始しない
         (
@@ -396,10 +403,10 @@ class TestTraceabilityCompleteness(unittest.TestCase):
             with self.subTest(des_id=des_id):
                 self.assertIn(des_id, trace_text)
 
-        # tasks.md の全タスク T-001〜T-017 と手動テスト M-01〜M-15 が trace.md に記録されていること
+        # tasks.md の全タスク T-001〜T-018 と手動テスト M-01〜M-15 が trace.md に記録されていること
         expected_tasks = sorted(set(re.findall(r"^- \[[ x]\] (T-\d{3})\b", tasks_text, re.MULTILINE)))
         expected_manual = sorted(set(re.findall(r"^\| (M-\d{2})\b", tasks_text, re.MULTILINE)))
-        self.assertEqual(len(expected_tasks), 17)
+        self.assertEqual(len(expected_tasks), 18)
         self.assertEqual(len(expected_manual), 15)
         for task_id in expected_tasks:
             with self.subTest(task_id=task_id):
