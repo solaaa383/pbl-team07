@@ -280,14 +280,16 @@ class TestGameLogicAnswerFlow(unittest.TestCase):
     def _advance_prompts_to_answering(
         self, logic: GameLogic, start_time: float
     ) -> tuple[list[GestureType], float, GameSnapshot]:
-        """SHOWING_PROMPT の先頭から現在ラウンドの ANSWERING 開始直後まで時刻を進める。"""
+        """SHOWING_PROMPT の現在提示開始位置から ANSWERING 開始直後まで時刻を進める。"""
         t = start_time
         snap = logic.get_snapshot()
         self.assertEqual(snap.phase, GamePhase.SHOWING_PROMPT)
         count = snap.prompts_count
+        start_idx = snap.current_prompt_index
         shown: list[GestureType] = []
 
-        for idx in range(count):
+        for idx in range(start_idx, count):
+            self.assertEqual(snap.current_prompt_index, idx)
             assert snap.current_prompt is not None
             shown.append(snap.current_prompt)
             t += 1.0
@@ -607,7 +609,7 @@ class TestGameLogicAnswerFlow(unittest.TestCase):
         return t, snap
 
     def test_req_002_004_006_round_clear_updates_score_skips_cooldown_and_appends_prompt(self) -> None:
-        """REQ-002 AC-002-4, REQ-004 AC-004-1〜AC-004-5, REQ-005 AC-005-5, REQ-006 AC-006-1 / DES-012: 全問正解で COOLDOWN なし ROUND_CLEAR、2秒後に末尾1個追加し先頭から再提示すること。"""
+        """REQ-002 AC-002-4, REQ-004 AC-004-1〜AC-004-5, REQ-005 AC-005-1, AC-005-5, REQ-006 AC-006-1 / DES-012: 全問正解で COOLDOWN なし ROUND_CLEAR、2秒後に末尾1個追加し追加1個のみ提示、回答は先頭から全お題を実施すること。"""
         # 末尾に直前 (THREE) と同じ THREE が追加されるケースも含める
         sequence = [GestureType.ONE, GestureType.TWO, GestureType.THREE, GestureType.THREE]
         logic = GameLogic(rng=_SequenceGestureRandom(sequence))
@@ -629,55 +631,77 @@ class TestGameLogicAnswerFlow(unittest.TestCase):
         self.assertEqual(still_clear.phase, GamePhase.ROUND_CLEAR)
         self.assertEqual(still_clear.remaining_time, 0.0)
 
-        # 2.00秒経過で既存お題の末尾に1個追加され、先頭から SHOWING_PROMPT へ
+        # 2.00秒経過で既存お題の末尾に1個追加され、追加された末尾の1個のみ SHOWING_PROMPT へ
         round2_start_t = clear_t + 2.0
         round2_snap = logic.update(round2_start_t)
         self.assertEqual(round2_snap.phase, GamePhase.SHOWING_PROMPT)
         self.assertEqual(round2_snap.prompts_count, 4)
-        self.assertEqual(round2_snap.current_prompt_index, 0)
-        self.assertEqual(round2_snap.current_prompt, GestureType.ONE)
+        self.assertEqual(round2_snap.current_prompt_index, 3)
+        self.assertEqual(round2_snap.current_prompt, GestureType.THREE)
         self.assertEqual(round2_snap.total_time_limit, 12.0)
         self.assertEqual(round2_snap.remaining_time, 0.0)
         self.assertEqual(round2_snap.score, 3)
 
-        # ラウンド2のお題4個を先頭から提示し、ANSWERING が制限時間12.0秒・answer_index=0 で始まること
+        # 0.99秒ではまだ追加お題を表示中であり、PROMPT_BLANK を挟まず 1.00秒で即 ANSWERING へ遷移する
+        before_ans2 = logic.update(round2_start_t + 0.99)
+        self.assertEqual(before_ans2.phase, GamePhase.SHOWING_PROMPT)
+        self.assertEqual(before_ans2.current_prompt_index, 3)
+        self.assertEqual(before_ans2.current_prompt, GestureType.THREE)
+
         shown2, t2, ans2 = self._advance_prompts_to_answering(logic, round2_start_t)
-        self.assertEqual(shown2, [GestureType.ONE, GestureType.TWO, GestureType.THREE, GestureType.THREE])
+        self.assertEqual(shown2, [GestureType.THREE])
+        self.assertEqual(t2, round2_start_t + 1.0)
         self.assertEqual(ans2.prompts_count, 4)
         self.assertEqual(ans2.answer_index, 0)
         self.assertEqual(ans2.total_time_limit, 12.0)
         self.assertAlmostEqual(ans2.remaining_time, 12.0, places=9)
 
+        # 回答は先頭から蓄積された全4個を順番に行い、全問正解でスコア4になること
+        _, clear2_snap = self._answer_all_prompts(
+            logic,
+            [GestureType.ONE, GestureType.TWO, GestureType.THREE, GestureType.THREE],
+            t2,
+        )
+        self.assertEqual(clear2_snap.phase, GamePhase.ROUND_CLEAR)
+        self.assertEqual(clear2_snap.score, 4)
+        self.assertEqual(clear2_snap.prompts_count, 4)
+
     def test_req_004_005_006_multiple_rounds_unlimited_and_keeps_last_cleared_score_on_fail(self) -> None:
-        """REQ-004 AC-004-1, REQ-005 AC-005-5, REQ-006 AC-006-1, AC-006-2 / DES-012: 連続クリアで制限時間・お題数が増え、次ラウンド失敗時は前回クリア時のスコアを保持すること。"""
+        """REQ-004 AC-004-1, AC-004-4, AC-004-5, REQ-005 AC-005-5, REQ-006 AC-006-1, AC-006-2 / DES-012: 連続クリアで制限時間・お題数が増え（各回追加1個のみ提示）、次ラウンド失敗時は前回クリア時のスコアを保持すること。"""
         logic = GameLogic(rng=_ConstantGestureRandom(index=2))  # 常に TWO
         logic.start_game(0.0)
 
         # Round 1 (3問) クリア
         shown1, t1, _ = self._advance_prompts_to_answering(logic, 0.0)
+        self.assertEqual(len(shown1), 3)
         clear1_t, clear1 = self._answer_all_prompts(logic, shown1, t1)
         self.assertEqual(clear1.score, 3)
 
-        # Round 2 (4問) へ
+        # Round 2 (お題数4: 追加1個のみ提示、回答は先頭から4問) へ
         r2_start = clear1_t + 2.0
-        self.assertEqual(logic.update(r2_start).prompts_count, 4)
+        r2_snap = logic.update(r2_start)
+        self.assertEqual(r2_snap.prompts_count, 4)
+        self.assertEqual(r2_snap.current_prompt_index, 3)
         shown2, t2, ans2 = self._advance_prompts_to_answering(logic, r2_start)
-        self.assertEqual(len(shown2), 4)
+        self.assertEqual(len(shown2), 1)
+        self.assertEqual(ans2.prompts_count, 4)
         self.assertEqual(ans2.total_time_limit, 12.0)
 
-        # Round 2 クリア -> スコア4
-        clear2_t, clear2 = self._answer_all_prompts(logic, shown2, t2)
+        # Round 2 全4問クリア -> スコア4
+        clear2_t, clear2 = self._answer_all_prompts(logic, [GestureType.TWO] * 4, t2)
         self.assertEqual(clear2.phase, GamePhase.ROUND_CLEAR)
         self.assertEqual(clear2.score, 4)
 
-        # Round 3 (5問) へ -> お題数5, 制限時間15秒
+        # Round 3 (お題数5, 制限時間15秒: 追加1個のみ提示) へ
         r3_start = clear2_t + 2.0
         r3_snap = logic.update(r3_start)
         self.assertEqual(r3_snap.phase, GamePhase.SHOWING_PROMPT)
         self.assertEqual(r3_snap.prompts_count, 5)
+        self.assertEqual(r3_snap.current_prompt_index, 4)
         self.assertEqual(r3_snap.total_time_limit, 15.0)
 
-        _, t3, ans3 = self._advance_prompts_to_answering(logic, r3_start)
+        shown3, t3, ans3 = self._advance_prompts_to_answering(logic, r3_start)
+        self.assertEqual(len(shown3), 1)
         self.assertAlmostEqual(ans3.remaining_time, 15.0, places=9)
 
         # Round 3 で誤答 -> GAME_OVER となりスコアは前回クリアの 4 を保持
@@ -692,8 +716,63 @@ class TestGameLogicAnswerFlow(unittest.TestCase):
         restarted = logic.start_game(t3 + 2.0)
         self.assertEqual(restarted.phase, GamePhase.SHOWING_PROMPT)
         self.assertEqual(restarted.prompts_count, 3)
+        self.assertEqual(restarted.current_prompt_index, 0)
         self.assertEqual(restarted.score, 0)
         self.assertEqual(restarted.total_time_limit, 9.0)
+
+    def test_req_001_004_007_restart_after_round2_presents_three_new_prompts_sequentially(self) -> None:
+        """REQ-001 AC-001-1, REQ-004 AC-004-4, AC-004-5, REQ-007 AC-007-2 / DES-011, DES-012: 2ラウンド目以降で失敗後に再挑戦すると初期状態に戻り新しいお題3個をすべて順番に提示すること。"""
+        sequence = [
+            GestureType.ROCK,
+            GestureType.ONE,
+            GestureType.TWO,
+            GestureType.FOUR,  # Round 2 で末尾に追加
+            GestureType.FIVE,
+            GestureType.ROCK,
+            GestureType.THREE,  # 再挑戦時の新規3個
+        ]
+        logic = GameLogic(rng=_SequenceGestureRandom(sequence))
+        logic.start_game(0.0)
+
+        shown1, t1, _ = self._advance_prompts_to_answering(logic, 0.0)
+        self.assertEqual(shown1, [GestureType.ROCK, GestureType.ONE, GestureType.TWO])
+        clear1_t, _ = self._answer_all_prompts(logic, shown1, t1)
+
+        # Round 2: 追加お題 FOUR のみ提示し、回答は先頭 ROCK -> ONE の順で進める
+        r2_start = clear1_t + 2.0
+        r2_snap = logic.update(r2_start)
+        self.assertEqual(r2_snap.prompts_count, 4)
+        self.assertEqual(r2_snap.current_prompt_index, 3)
+        self.assertEqual(r2_snap.current_prompt, GestureType.FOUR)
+        shown2, t2, ans2 = self._advance_prompts_to_answering(logic, r2_start)
+        self.assertEqual(shown2, [GestureType.FOUR])
+        self.assertEqual(ans2.answer_index, 0)
+
+        # 1問目 ROCK 正解 -> COOLDOWN -> 2問目 ONE に対して誤答 FIVE で GAME_OVER
+        logic.update(t2, _valid(GestureType.ROCK))
+        cd_snap = logic.update(t2 + 0.5, _valid(GestureType.ROCK))
+        self.assertEqual(cd_snap.phase, GamePhase.COOLDOWN)
+        self.assertEqual(cd_snap.answer_index, 1)
+        logic.update(t2 + 1.0, None)
+        logic.update(t2 + 1.1, _valid(GestureType.FIVE))
+        go_snap = logic.update(t2 + 1.6, _valid(GestureType.FIVE))
+        self.assertEqual(go_snap.phase, GamePhase.GAME_OVER)
+        self.assertEqual(go_snap.score, 3)
+
+        # 再挑戦時は新しい3個 [FIVE, ROCK, THREE] をすべて順番に提示する
+        restart_t = t2 + 3.0
+        restarted = logic.start_game(restart_t)
+        self.assertEqual(restarted.phase, GamePhase.SHOWING_PROMPT)
+        self.assertEqual(restarted.prompts_count, 3)
+        self.assertEqual(restarted.current_prompt_index, 0)
+        self.assertEqual(restarted.score, 0)
+        self.assertEqual(restarted.total_time_limit, 9.0)
+
+        shown_retry, _, ans_retry = self._advance_prompts_to_answering(logic, restart_t)
+        self.assertEqual(shown_retry, [GestureType.FIVE, GestureType.ROCK, GestureType.THREE])
+        self.assertEqual(ans_retry.prompts_count, 3)
+        self.assertEqual(ans_retry.total_time_limit, 9.0)
+        self.assertAlmostEqual(ans_retry.remaining_time, 9.0, places=9)
 
 
 if __name__ == "__main__":

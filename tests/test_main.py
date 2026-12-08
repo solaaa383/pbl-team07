@@ -598,20 +598,22 @@ class TestMainStep(unittest.TestCase):
         controller.step()
         self.assertEqual(len(call_log), count_at_clear)
 
-        # 2.0秒経過 -> Round 2 (4問) 開始
+        # 2.0秒経過 -> Round 2 (お題数4: 追加された4個目のみ提示) 開始
         now += 1.5
         controller.step()
-        self.assertEqual(logic.get_snapshot().phase, GamePhase.SHOWING_PROMPT)
-        self.assertEqual(logic.get_snapshot().prompts_count, 4)
+        r2_snap = logic.get_snapshot()
+        self.assertEqual(r2_snap.phase, GamePhase.SHOWING_PROMPT)
+        self.assertEqual(r2_snap.prompts_count, 4)
+        self.assertEqual(r2_snap.current_prompt_index, 3)
 
         now, prompts_r2 = self._advance_prompts_via_step(controller, logic, _set_now, now)
-        self.assertEqual(len(prompts_r2), 4)
+        self.assertEqual(len(prompts_r2), 1)
         self.assertEqual(recognizer.reset_tracking.call_count, 1)
 
-        # Round 2 ANSWERING の最初の step() で 2回目の reset_tracking -> recognize が呼ばれる
+        # Round 2 ANSWERING の最初の step() で 2回目の reset_tracking -> recognize が呼ばれる（回答は先頭 prompts_r1[0] から）
         before_r2_answer = len(call_log)
         current_recognition = RecognitionResult(
-            RecognitionStatus.VALID, prompts_r2[0], (0.5, 0.5)
+            RecognitionStatus.VALID, prompts_r1[0], (0.5, 0.5)
         )
         now += 0.1
         controller.step()

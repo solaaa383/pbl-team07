@@ -674,6 +674,56 @@ class TestGameWindowRender(unittest.TestCase):
         elapsed_ms = (time.perf_counter() - start) * 1000.0
         self.assertLess(elapsed_ms, 200.0)
 
+    def test_req_001_req_004_req_005_round2_showing_and_answering_keeps_accumulated_counts(self) -> None:
+        """REQ-001, REQ-004 AC-004-4, AC-004-5, REQ-005 AC-005-1, REQ-006 / DES-016: 2ラウンド目以降のお題1個のみ提示時も進行表示・制限時間・スコアを蓄積全お題数基準で表示することを確認する。"""
+        window = self._create_window(assets_dir=ASSETS_IMAGES_DIR)
+        window.show()
+        self.app.processEvents()
+
+        # Round 2 提示中: 追加された4個目のみ提示 (current_prompt_index=3, prompts_count=4)
+        window.render(
+            self._make_snapshot(
+                phase=GamePhase.SHOWING_PROMPT,
+                prompts_count=4,
+                current_prompt=GestureType.TWO,
+                current_prompt_index=3,
+                answer_index=0,
+                remaining_time=0.0,
+                total_time_limit=12.0,
+                score=3,
+            ),
+            None,
+        )
+        self.assertTrue(window.prompt_name_label.isVisible())
+        self.assertEqual(window.prompt_name_label.text(), "2本指")
+        self.assertTrue(window.prompt_image_label.isVisible())
+        self.assertIn("お題数: 4", window.progress_label.text())
+        self.assertIn("4 / 4", window.progress_label.text())
+        self.assertIn("3", window.result_label.text())
+        self.assertTrue(window.remaining_time_label.isHidden())
+
+        # Round 2 回答中: 先頭 (1 / 4 問目) から全4個を制限時間 12.0 秒で回答
+        window.render(
+            self._make_snapshot(
+                phase=GamePhase.ANSWERING,
+                prompts_count=4,
+                current_prompt=None,
+                current_prompt_index=3,
+                answer_index=0,
+                remaining_time=12.0,
+                total_time_limit=12.0,
+                score=3,
+            ),
+            None,
+        )
+        self.assertTrue(window.prompt_name_label.isHidden())
+        self.assertTrue(window.prompt_image_label.isHidden())
+        self.assertIn("お題数: 4", window.progress_label.text())
+        self.assertIn("1 / 4 問目", window.progress_label.text())
+        self.assertTrue(window.remaining_time_label.isVisible())
+        self.assertIn("12.0", window.remaining_time_label.text())
+        self.assertEqual(window.remaining_time_bar.value(), 1000)
+
 
 if __name__ == "__main__":
     unittest.main()

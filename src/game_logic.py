@@ -179,7 +179,7 @@ class GameLogic:
             if (now - self._phase_started_at) + _TIME_EPSILON >= ROUND_CLEAR_SECONDS:
                 self._prompts.append(self._rng.choice(list(GestureType)))
                 self._phase = GamePhase.SHOWING_PROMPT
-                self._current_prompt_index = 0
+                self._current_prompt_index = len(self._prompts) - 1
                 self._answer_index = 0
                 self._remaining_time = 0.0
                 self._phase_started_at = now
