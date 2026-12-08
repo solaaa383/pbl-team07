@@ -1,7 +1,7 @@
 # 設計書: ジェスチャー記憶ゲーム
 
-- バージョン: v1.2
-- 対応する要求仕様書: docs/specs/requirements.md v1.0
+- バージョン: v1.3
+- 対応する要求仕様書: docs/specs/requirements.md v1.1
 
 ## 1. 全体構成（モジュール構成図）
 
@@ -249,11 +249,11 @@ flowchart LR
 - 事前条件 / 事後条件:
   - 事前条件: 前回呼び出し時刻以上の `now` が渡されること。
   - 事後条件:
-    - `SHOWING_PROMPT`: 1.0 秒経過後、最終お題なら空白なしで即座に `ANSWERING` へ遷移し制限時間（`お題数 × 3.0` 秒）を `now` から開始する。最終お題でなければ `PROMPT_BLANK`（0.5 秒）へ遷移する。
+    - `SHOWING_PROMPT`: 1.0 秒経過後、最終お題（`current_prompt_index == お題数 - 1`）なら空白なしで即座に `ANSWERING` へ遷移し制限時間（蓄積された全お題数 × 3.0 秒）を `now` から開始する（2ラウンド目以降は末尾の 1 個のみ提示するため、1.0 秒経過後に空白なしで即座に `ANSWERING` へ遷移する）。最終お題でなければ `PROMPT_BLANK`（0.5 秒）へ遷移する。
     - `PROMPT_BLANK`: 0.5 秒経過後、次のお題の `SHOWING_PROMPT` へ遷移する。
     - `ANSWERING`: まず制限時間（`remaining_time <= 0.0`）を確認し、到達時は `GAME_OVER(TIMEOUT)` へ遷移する。未到達なら `recognition` を評価し、同一の有効ジェスチャーが 0.5 秒連続維持された時点で回答を確定（変化・`NO_HAND`・`INVALID_POSE`・`None` で維持時間を 0.0 秒にリセットし、合計制限時間は進め続ける）。映像・認識結果復帰時は維持時間を 0.0 秒から再計測する。正解かつ残問ありなら `answer_index += 1` して `COOLDOWN`（0.5 秒）へ、全問正解なら `score = prompts_count` に更新し `ROUND_CLEAR`（2.0 秒）へ、誤答なら `GAME_OVER(WRONG_ANSWER)` へ遷移する。
     - `COOLDOWN`: 制限時間到達時は `GAME_OVER(TIMEOUT)`。0.5 秒経過後、`ANSWERING` へ遷移し維持時間・候補ジェスチャーをゼロ初期化する（受付停止中の状態は持ち越さない）。
-    - `ROUND_CLEAR`: 2.0 秒経過後、既存お題リスト末尾にランダムなジェスチャーを 1 個追加（連続許可・上限なし）し、制限時間上限を `新お題数 × 3.0` 秒に更新の上、先頭から `SHOWING_PROMPT` へ遷移する。
+    - `ROUND_CLEAR`: 2.0 秒経過後、既存お題リスト末尾にランダムなジェスチャーを 1 個追加（連続許可・上限なし）し、制限時間上限を `新お題数 × 3.0` 秒に更新の上、追加した末尾のお題（`current_prompt_index = 新お題数 - 1`）のみを提示するため `SHOWING_PROMPT` へ遷移する（回答時は先頭 `answer_index = 0` から全お題を実施）。
     - `remaining_time`: `ANSWERING`・`COOLDOWN` 中は `0.0` 以上の残り秒数を返し、それ以外のフェーズでは `0.0` とする。
     - いずれのフェーズ（回答フェーズ以外を含む）においても、`recognition=None`（カメラ取得失敗）だけを理由にゲームオーバーにはしない。
 - 例外: なし
@@ -403,7 +403,7 @@ flowchart LR
 | `ANSWERING` | ジェスチャー変化／手未検出／規定外ポーズ | `ANSWERING` | ポーズ維持時間のみ 0.0 秒にリセット（制限時間は継続） |
 | `COOLDOWN` | 制限時間 `<= 0.0` 秒到達 | `GAME_OVER` | `GameOverReason.TIMEOUT` |
 | `COOLDOWN` | 0.5秒経過 | `ANSWERING` | 維持計測を 0.0 秒から新規開始（持ち越しなし） |
-| `ROUND_CLEAR` | 2.0秒経過 | `SHOWING_PROMPT` | 末尾にランダム1個追加（上限なし）、先頭から提示開始 |
+| `ROUND_CLEAR` | 2.0秒経過 | `SHOWING_PROMPT` | 末尾にランダム1個追加（上限なし）、追加した末尾の1個のみ提示開始（1.0秒後に `ANSWERING` へ遷移し先頭から全お題を回答） |
 | `GAME_OVER` | Enter キー押下 | `SHOWING_PROMPT` | お題3個を新規生成、スコア=0 で再挑戦 |
 | 任意の状態 | Q キー押下／ウィンドウ閉じ | （アプリ終了） | カメラ・MediaPipe を解放して終了 |
 
@@ -432,7 +432,7 @@ flowchart LR
     - 複数手検出時の追跡対象優先と先頭インデックス 0 選択、見失い後の再選択テスト（REQ-002 AC-002-6）。
     - 不正な画像入力に対する `ValueError` 送出テスト。
   - `tests/test_game_logic.py`（`src/game_logic.py`）:
-    - 初期お題数 3 個、ランダム追加（連続許可・上限なし）、`SHOWING_PROMPT` 1.0 秒・`PROMPT_BLANK` 0.5 秒・最終お題後空白なしで `ANSWERING` 遷移（REQ-001, REQ-004）。
+    - 初期お題数 3 個（再挑戦時も新規 3 個を全提示）、ランダム追加（連続許可・上限なし）、`SHOWING_PROMPT` 1.0 秒・`PROMPT_BLANK` 0.5 秒・最終お題後空白なしで `ANSWERING` 遷移、2 ラウンド目以降は追加した末尾 1 個のみを提示し全お題を先頭から回答（REQ-001, REQ-004）。
     - ポーズ維持 0.5 秒確定、変化・`NO_HAND`・`INVALID_POSE` によるリセット、0.5 秒 `COOLDOWN` 中の持ち越し禁止、最終回答後の `COOLDOWN` なし遷移（REQ-002, REQ-003）。
     - 制限時間 `N * 3.0` 秒の計時開始タイミング・タイムアウト境界（`remaining_time == 0.0`）・誤答時終了・スコア更新および 3 問未満終了時スコア `0`（REQ-003, REQ-005, REQ-006）。
     - 状態遷移・`CAMERA_ERROR` 時開始不可・`Enter`/`start_game` 許可状態の境界テスト（REQ-007, REQ-008）。
@@ -442,19 +442,19 @@ flowchart LR
   - **テスト画像の置き場所と正解の決め方**: `data/test_images/` に 6 種類のジェスチャー × 各 5 枚 = 計 30 枚の静止画像（右手・左手を含む、屋内通常照明・シンプル背景・カメラ距離 40〜80cm）を配置し、ファイル名または正解ラベル定義ファイル（例: `labels.csv` / JSON）で正解ラベルを管理する。`GestureRecognizer(static_image_mode=True)` で 30 枚を推論し、24 枚以上（80% 以上）一致で合格、種類別正解率も記録する。
   - **推論処理遅延テスト**: 解像度 640×480 の手が映った映像 100 フレームに対し、`recognize(frame_bgr)` 単体の平均処理時間を計測し、100ms 以内であることを確認する（使用 OS・CPU 等を記録）。
 - **手動テスト（システム結合・動的テスト）**:
-  - Windows および macOS の実機 Web カメラを用い、起動時カメラ未接続エラー、Enter 開始、お題提示→空白→即回答開始、0.5 秒維持確定、0.5 秒受付停止中のポーズ切替、2 手同時映り込み時の追跡継続、誤答/時間切れ終了、スコア確認、Q 終了を確認する（NFR-001, NFR-002 動的テスト）。
+  - Windows および macOS の実機 Web カメラを用い、起動時カメラ未接続エラー、Enter 開始、お題提示→空白→即回答開始、0.5 秒維持確定、0.5 秒受付停止中のポーズ切替、2 ラウンド目以降の追加1個のみ提示・先頭から全お題回答・制限時間更新、2 手同時映り込み時の追跡継続、誤答/時間切れ終了、スコア確認、再挑戦時の3個全提示、Q 終了を確認する（NFR-001, NFR-002 動的テスト）。
 
 ## 8. 要求との対応表
 
 | REQ / NFR | DES | 備考 |
 |-----------|-----|------|
-| REQ-001（お題の提示） | DES-010, DES-011, DES-012, DES-013, DES-015, DES-016 | 3個生成、1.0秒表示・0.5秒空白、回答中非表示 |
+| REQ-001（お題の提示） | DES-010, DES-011, DES-012, DES-013, DES-015, DES-016 | 初回・再挑戦時は3個生成・全提示（2ラウンド目以降は末尾追加1個のみ提示）、1.0秒表示・0.5秒空白、回答中非表示 |
 | REQ-002（片手のジェスチャー認識） | DES-002, DES-003, DES-005, DES-006, DES-007, DES-008, DES-012, DES-020 | 6種＋規定外判定、0.5秒維持・0.5秒受付停止、複数手追跡優先 |
 | REQ-003（回答の正誤判定） | DES-012, DES-013, DES-015, DES-016 | 位置別照合、進行位置表示、誤答時ゲームオーバー |
-| REQ-004（お題の追加） | DES-010, DES-011, DES-012, DES-015, DES-016 | 末尾1個追加（連続許可・上限なし）、クリア2秒後再提示 |
-| REQ-005（制限時間とゲーム終了） | DES-012, DES-013, DES-015, DES-016, DES-020 | お題数×3秒、最終お題非表示直後から計時、0秒到達で終了 |
+| REQ-004（お題の追加） | DES-010, DES-011, DES-012, DES-015, DES-016 | 末尾1個追加（連続許可・上限なし）、クリア2秒後に追加1個のみ提示・回答は先頭から全お題 |
+| REQ-005（制限時間とゲーム終了） | DES-012, DES-013, DES-015, DES-016, DES-020 | 蓄積全お題数×3秒、最終お題非表示直後から計時、0秒到達で終了 |
 | REQ-006（スコア表示） | DES-010, DES-011, DES-012, DES-013, DES-015, DES-016, DES-021 | 全問正解数N更新、初回未クリア0点、ファイル非保存 |
-| REQ-007（操作とエラー処理） | DES-002, DES-004, DES-009, DES-010, DES-011, DES-014, DES-015, DES-016, DES-017, DES-018, DES-019, DES-021, DES-022 | カメラ不可時非開始、Enter開始/再挑戦、Q終了、常時操作案内 |
+| REQ-007（操作とエラー処理） | DES-002, DES-004, DES-009, DES-010, DES-011, DES-014, DES-015, DES-016, DES-017, DES-018, DES-019, DES-021, DES-022 | カメラ不可時非開始、Enter開始/再挑戦（初期3個全提示）、Q終了、常時操作案内 |
 | REQ-008（ジェスチャー確定後の応答速度） | DES-012, DES-016, DES-018, DES-020 | 33ms周期ループ＋推論100ms以内で200ms以内遷移を達成 |
 | NFR-001（対応OS） | DES-002, DES-003, DES-004, DES-015, DES-016, DES-018, DES-019, DES-022 | Windows / macOS 両対応の OpenCV・PyQt5 構成（Windows 環境における `mediapipe` 先行 import 制御およびテスト構成を含む） |
 | NFR-002（認識性能） | DES-002, DES-003, DES-005, DES-006, DES-007, DES-012, DES-020 | 640×480、静止画30枚80%以上、推論遅延100ms以内、0.5秒確定 |
@@ -469,6 +469,7 @@ flowchart LR
 | 複数手検出時の追跡方式 | 前フレームの追跡手中心座標との距離最小（閾値以内）を手掛かりに追跡する | 毎フレーム検出リスト先頭を使う／複雑なオプティカルフローを導入する | MediaPipe Hands のリスト順序はフレーム間で入れ替わるため距離ベースの追跡が必要であり、かつ実装を軽量に保てるため（AC-002-6） |
 | 静止画評価と動的処理の切替 | `GestureRecognizer` に `static_image_mode` 引数と `reset_tracking()` を設ける | 映像専用（`static_image_mode=False` 固定）にする | NFR-002 の静止画 30 枚精度テストでは前フレーム追跡を無効化して各画像を独立評価する必要があるため |
 | Windows 環境における `mediapipe` と `PyQt5` の import 順序（NFR-001） | `src/main.py` 等で両者を読み込む際は `gesture_recognizer`（`mediapipe`）を `gui`（`PyQt5`）より先に import し、テストコード（`tests/test_*.py`）では `unittest discover` 実行時に `test_env.py` の `mediapipe` 検証より先に `PyQt5` が読み込まれないよう、テストメソッド内または `mediapipe` 読み込み後に `PyQt5` を import する | モジュールやテストファイルの先頭で無条件に `PyQt5` を先読みする／`requirements.txt` のライブラリ構成を独断で変更する | `mediapipe==0.10.21` と `PyQt5==5.15.11` を同一プロセスで使用する Windows 環境では、`PyQt5` を `mediapipe` より先に import すると `ImportError: DLL load failed while importing _framework_bindings` が発生するため |
+| 2ラウンド目以降の追加1個のみ提示における `GameSnapshot` と提示開始位置の設計（CR-001） | `self._prompts` は全ラウンド分を保持し、`ROUND_CLEAR` 後の `current_prompt_index` を `len(self._prompts) - 1` に設定して末尾 1 個のみを提示する | 2ラウンド目以降のお題リストを1個だけに置き換える／`GameSnapshot` のフィールドを追加変更する | `prompts_count`・`total_time_limit`・`score`・回答進行を蓄積全お題数基準に保ったまま、既存の公開インタフェースおよび `gui.py`・`main.py` への変更を不要にできるため |
 
 ## 10. 変更履歴
 
@@ -479,3 +480,4 @@ flowchart LR
 | v1.0 | 2026-12-01 | 担当者を決定 |
 | v1.1 | 2026-12-01 | 第1章・第4章の担当者表記を統一。お題PNG欠損時フォールバックテキスト表示、フレーム取得失敗時（`frame_bgr=None` / `recognition=None`）の扱い、非回答フェーズ中 `remaining_time=0.0` 統一、`reset_tracking()` 呼び出しタイミングを確定 |
 | v1.2 | 2026-12-07 | Windows 環境における `mediapipe==0.10.21` と `PyQt5==5.15.11` の import 順序制約（NFR-001）および `tests/test_*.py` の構成方針を全体構成・モジュール責務・`src/main.py` 公開インタフェース・テスト方針・要求対応表・設計判断の記録に追記 |
+| v1.3 | 2026-12-08 | CR-001（requirements.md v1.1）を反映。`DES-012`・第5章・第7章・第8章・第9章を更新し、2ラウンド目以降は `ROUND_CLEAR` 2.0秒後に末尾へ追加したお題1個のみ（`current_prompt_index = 新お題数 - 1`）を提示して即 `ANSWERING` へ遷移し、回答・制限時間・スコアは蓄積全お題数基準を維持する設計を確定 |
