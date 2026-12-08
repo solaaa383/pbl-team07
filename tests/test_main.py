@@ -811,8 +811,9 @@ class TestMainStep(unittest.TestCase):
 
         self.assertLess(elapsed_ms, 200.0)
         self.assertEqual(logic.get_snapshot().phase, GamePhase.COOLDOWN)
-        self.assertIn("受付停止中", window.guidance_label.text())
-        self.assertIn("2 / 3 問目", window.progress_label.text())
+        self.assertIn("次のポーズを準備", window.guidance_label.text())
+        self.assertIn("受付停止中", window.guidance_sub_label.text())
+        self.assertIn("2 / 3", window.progress_label.text())
 
 
 if __name__ == "__main__":

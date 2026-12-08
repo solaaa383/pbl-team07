@@ -60,20 +60,26 @@ class TestGameWindowSetupAndInput(unittest.TestCase):
         self.assertNotIn("mediapipe", imported_top_modules)
 
     def test_req_001_req_007_window_builds_required_ui_components(self) -> None:
-        """REQ-001, REQ-007 / DES-015: 画面部品①〜⑩に対応するUI部品が構築されることを確認する。"""
-        from PyQt5.QtWidgets import QLabel, QProgressBar, QWidget
+        """REQ-001, REQ-007 / DES-015: 画面部品①〜⑩および改善レイアウト部品が構築されることを確認する。"""
+        from PyQt5.QtWidgets import QFrame, QLabel, QProgressBar, QWidget
 
         window = self._create_window(assets_dir=ASSETS_IMAGES_DIR)
         self.assertIsInstance(window, QWidget)
 
         required_labels = (
+            "score_title_label",
+            "result_label",
+            "guidance_label",
+            "guidance_sub_label",
+            "progress_label",
+            "prompt_box_header_label",
             "prompt_image_label",
             "prompt_name_label",
+            "prompt_finger_label",
+            "prompt_note_label",
+            "prompt_hint_label",
             "camera_label",
-            "progress_label",
             "remaining_time_label",
-            "guidance_label",
-            "result_label",
             "shortcut_label",
             "error_label",
         )
@@ -82,6 +88,18 @@ class TestGameWindowSetupAndInput(unittest.TestCase):
                 widget = getattr(window, attr, None)
                 self.assertIsInstance(widget, QLabel)
                 self.assertIs(widget.window(), window)
+
+        for frame_attr in (
+            "score_frame",
+            "status_banner_frame",
+            "progress_frame",
+            "prompt_frame",
+            "time_frame",
+        ):
+            with self.subTest(frame=frame_attr):
+                frame = getattr(window, frame_attr, None)
+                self.assertIsInstance(frame, QFrame)
+                self.assertIs(frame.window(), window)
 
         self.assertIsInstance(getattr(window, "remaining_time_bar", None), QProgressBar)
         self.assertIs(window.remaining_time_bar.window(), window)
@@ -269,7 +287,7 @@ class TestGameWindowRender(unittest.TestCase):
         )
 
     def test_req_001_showing_prompt_displays_image_and_name(self) -> None:
-        """REQ-001 AC-001-2 / DES-016: SHOWING_PROMPT でお題画像と名前を表示し残り時間を隠すことを確認する。"""
+        """REQ-001 AC-001-2 / DES-016: SHOWING_PROMPT でお題画像・名前・指の説明・初回案内を表示し残り時間を隠すことを確認する。"""
         window = self._create_window(assets_dir=ASSETS_IMAGES_DIR)
         window.show()
         self.app.processEvents()
@@ -284,15 +302,17 @@ class TestGameWindowRender(unittest.TestCase):
         )
         window.render(snapshot, None)
 
+        self.assertEqual(window.guidance_label.text(), "お題を覚えてください")
         self.assertTrue(window.prompt_name_label.isVisible())
         self.assertEqual(window.prompt_name_label.text(), "2本指")
+        self.assertTrue(window.prompt_finger_label.isVisible())
+        self.assertEqual(window.prompt_finger_label.text(), "人差し指・中指")
         self.assertTrue(window.prompt_image_label.isVisible())
         pixmap = window.prompt_image_label.pixmap()
         self.assertIsNotNone(pixmap)
         self.assertFalse(pixmap.isNull())
 
-        self.assertIn("3", window.progress_label.text())
-        self.assertIn("1", window.progress_label.text())
+        self.assertEqual(window.progress_label.text(), "提示：1 / 3")
         self.assertTrue(window.remaining_time_label.isHidden())
         self.assertTrue(window.remaining_time_bar.isHidden())
         self.assertTrue(window.shortcut_label.isVisible())
@@ -319,11 +339,12 @@ class TestGameWindowRender(unittest.TestCase):
                 "2本指：人差し指・中指（画像なし）",
             )
             self.assertTrue(window.prompt_image_label.isHidden())
+            self.assertTrue(window.prompt_finger_label.isHidden())
             pixmap = window.prompt_image_label.pixmap()
             self.assertTrue(pixmap is None or pixmap.isNull())
 
     def test_req_001_non_showing_phases_hide_prompt_and_fallback_text(self) -> None:
-        """REQ-001 AC-001-4 / DES-016: 回答中および非提示フェーズでお題画像・名前・代替テキストを隠すことを確認する。"""
+        """REQ-001 AC-001-3, AC-001-4 / DES-016: 空白中および回答中等の非提示フェーズで直前のお題画像・名前・指説明・代替テキストを残さず隠すことを確認する。"""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp_path = Path(tmpdir)
             shutil.copy2(
@@ -334,7 +355,7 @@ class TestGameWindowRender(unittest.TestCase):
             window.show()
             self.app.processEvents()
 
-            # 画像あり提示 -> 回答中へ遷移
+            # 画像あり提示 -> 空白中・回答中へ遷移
             window.render(
                 self._make_snapshot(
                     phase=GamePhase.SHOWING_PROMPT,
@@ -346,6 +367,7 @@ class TestGameWindowRender(unittest.TestCase):
                 None,
             )
             self.assertTrue(window.prompt_image_label.isVisible())
+            self.assertTrue(window.prompt_finger_label.isVisible())
 
             for hidden_phase in (
                 GamePhase.PROMPT_BLANK,
@@ -370,9 +392,14 @@ class TestGameWindowRender(unittest.TestCase):
                     )
                     self.assertTrue(window.prompt_name_label.isHidden())
                     self.assertEqual(window.prompt_name_label.text(), "")
+                    self.assertTrue(window.prompt_finger_label.isHidden())
+                    self.assertEqual(window.prompt_finger_label.text(), "")
+                    self.assertTrue(window.prompt_note_label.isHidden())
                     self.assertTrue(window.prompt_image_label.isHidden())
                     pixmap = window.prompt_image_label.pixmap()
                     self.assertTrue(pixmap is None or pixmap.isNull())
+                    self.assertNotIn("グー", window.prompt_hint_label.text())
+                    self.assertNotIn("すべての指", window.prompt_hint_label.text())
 
             # 代替テキスト提示 -> 回答中へ遷移
             window.render(
@@ -398,28 +425,36 @@ class TestGameWindowRender(unittest.TestCase):
             )
             self.assertTrue(window.prompt_name_label.isHidden())
             self.assertEqual(window.prompt_name_label.text(), "")
+            self.assertTrue(window.prompt_finger_label.isHidden())
+            self.assertEqual(window.prompt_finger_label.text(), "")
             self.assertTrue(window.prompt_image_label.isHidden())
 
     def test_req_002_req_003_req_005_answering_and_cooldown_display_and_hide_gesture_names(self) -> None:
-        """REQ-002, REQ-003 AC-003-3, REQ-005 AC-005-2 / DES-016: 回答中と受付停止中の表示・非表示を確認する。"""
+        """REQ-002, REQ-003 AC-003-3, REQ-005 AC-005-2 / DES-016: 回答受付中と受付停止中の色・文言・進行表示・お題ボックス隠しとジェスチャー名非表示を確認する。"""
         window = self._create_window(assets_dir=ASSETS_IMAGES_DIR)
         window.show()
         self.app.processEvents()
 
         gesture_names = tuple(g.display_name for g in GestureType)
         labels_to_check = (
+            window.score_title_label,
             window.progress_label,
             window.result_label,
             window.guidance_label,
+            window.guidance_sub_label,
             window.error_label,
+            window.prompt_box_header_label,
             window.prompt_name_label,
+            window.prompt_finger_label,
+            window.prompt_note_label,
+            window.prompt_hint_label,
             window.prompt_image_label,
             window.remaining_time_label,
             window.shortcut_label,
             window.camera_label,
         )
 
-        # ANSWERING フェーズ
+        # ANSWERING フェーズ: 青色「回答してください。」＋補足＋お題ボックス維持でヒント隠し
         window.render(
             self._make_snapshot(
                 phase=GamePhase.ANSWERING,
@@ -431,19 +466,33 @@ class TestGameWindowRender(unittest.TestCase):
             ),
             None,
         )
-        self.assertIn("4", window.progress_label.text())
-        self.assertIn("3", window.progress_label.text())
+        self.assertEqual(window.progress_label.text(), "回答：3 / 4")
+        self.assertEqual(window.guidance_label.text(), "回答してください。")
+        self.assertEqual(
+            window.guidance_sub_label.text(), "回答受付中：ポーズを0.5秒キープ"
+        )
+        answering_banner_style = (
+            window.status_banner_frame.styleSheet() + window.guidance_label.styleSheet()
+        ).lower()
+        self.assertIn("#1d4ed8", answering_banner_style)
+        self.assertTrue(window.prompt_frame.isVisible())
+        self.assertTrue(window.prompt_hint_label.isVisible())
+        self.assertEqual(
+            window.prompt_hint_label.text(), "覚えた順番で回答してください"
+        )
+        self.assertTrue(window.prompt_image_label.isHidden())
+        self.assertTrue(window.prompt_name_label.isHidden())
+        self.assertTrue(window.prompt_finger_label.isHidden())
         self.assertTrue(window.remaining_time_label.isVisible())
         self.assertIn("7.5", window.remaining_time_label.text())
         self.assertTrue(window.remaining_time_bar.isVisible())
         self.assertGreater(window.remaining_time_bar.value(), 0)
         self.assertLess(window.remaining_time_bar.value(), 1000)
-        self.assertIn("受付", window.guidance_label.text())
         for label in labels_to_check:
             for gname in gesture_names:
                 self.assertNotIn(gname, label.text())
 
-        # COOLDOWN フェーズ
+        # COOLDOWN フェーズ: 赤色「次のポーズを準備」＋補足＋次回答番号表示＋お題ボックス隠し
         window.render(
             self._make_snapshot(
                 phase=GamePhase.COOLDOWN,
@@ -455,11 +504,28 @@ class TestGameWindowRender(unittest.TestCase):
             ),
             None,
         )
-        self.assertIn("4", window.progress_label.text())
+        self.assertEqual(window.progress_label.text(), "次の回答：4 / 4")
+        self.assertEqual(window.guidance_label.text(), "次のポーズを準備")
+        self.assertEqual(
+            window.guidance_sub_label.text(),
+            "受付停止中：次の回答に切り替えています",
+        )
+        cooldown_banner_style = (
+            window.status_banner_frame.styleSheet() + window.guidance_label.styleSheet()
+        ).lower()
+        self.assertIn("#b91c1c", cooldown_banner_style)
+        self.assertNotEqual(answering_banner_style, cooldown_banner_style)
+        self.assertTrue(window.prompt_frame.isVisible())
+        self.assertTrue(window.prompt_hint_label.isVisible())
+        self.assertEqual(
+            window.prompt_hint_label.text(), "覚えた順番で回答してください"
+        )
+        self.assertTrue(window.prompt_image_label.isHidden())
+        self.assertTrue(window.prompt_name_label.isHidden())
+        self.assertTrue(window.prompt_finger_label.isHidden())
         self.assertTrue(window.remaining_time_label.isVisible())
         self.assertIn("5.0", window.remaining_time_label.text())
         self.assertTrue(window.remaining_time_bar.isVisible())
-        self.assertIn("停止", window.guidance_label.text())
         for label in labels_to_check:
             for gname in gesture_names:
                 self.assertNotIn(gname, label.text())
@@ -560,6 +626,8 @@ class TestGameWindowRender(unittest.TestCase):
             ),
             None,
         )
+        self.assertNotIn("ゲームオーバー", window.guidance_label.text())
+        self.assertNotIn("時間切れ", window.guidance_label.text())
         self.assertNotIn("ゲームオーバー", window.result_label.text())
         self.assertNotIn("時間切れ", window.result_label.text())
 
@@ -575,10 +643,11 @@ class TestGameWindowRender(unittest.TestCase):
             ),
             None,
         )
-        self.assertIn("ゲームオーバー", window.result_label.text())
-        self.assertIn("誤答", window.result_label.text())
-        self.assertIn("0", window.result_label.text())
-        self.assertNotIn("時間切れ", window.result_label.text())
+        self.assertIn("ゲームオーバー", window.guidance_label.text())
+        self.assertIn("誤答", window.guidance_label.text())
+        self.assertNotIn("時間切れ", window.guidance_label.text())
+        self.assertEqual(window.result_label.text(), "0")
+        self.assertIn("0", window.guidance_sub_label.text())
 
         # 3. クリア後の時間切れ（スコア4を表示）
         window.render(
@@ -592,9 +661,10 @@ class TestGameWindowRender(unittest.TestCase):
             ),
             None,
         )
-        self.assertIn("ゲームオーバー", window.result_label.text())
-        self.assertIn("時間切れ", window.result_label.text())
-        self.assertIn("4", window.result_label.text())
+        self.assertIn("ゲームオーバー", window.guidance_label.text())
+        self.assertIn("時間切れ", window.guidance_label.text())
+        self.assertEqual(window.result_label.text(), "4")
+        self.assertIn("4", window.guidance_sub_label.text())
 
     def test_req_007_camera_error_displays_and_clears_error_label(self) -> None:
         """REQ-007 AC-007-1 / DES-016: CAMERA_ERROR でエラーメッセージを表示し、通常状態では非表示になることを確認する。"""
@@ -675,7 +745,7 @@ class TestGameWindowRender(unittest.TestCase):
         self.assertLess(elapsed_ms, 200.0)
 
     def test_req_001_req_004_req_005_round2_showing_and_answering_keeps_accumulated_counts(self) -> None:
-        """REQ-001, REQ-004 AC-004-4, AC-004-5, REQ-005 AC-005-1, REQ-006 / DES-016: 2ラウンド目以降のお題1個のみ提示時も進行表示・制限時間・スコアを蓄積全お題数基準で表示することを確認する。"""
+        """REQ-001, REQ-004 AC-004-4, AC-004-5, REQ-005 AC-005-1, REQ-006 / DES-016: 2ラウンド目以降のお題1個のみ提示時も「追加のお題を覚えてください」と蓄積全お題数基準の進行・制限時間・スコアを表示することを確認する。"""
         window = self._create_window(assets_dir=ASSETS_IMAGES_DIR)
         window.show()
         self.app.processEvents()
@@ -694,15 +764,19 @@ class TestGameWindowRender(unittest.TestCase):
             ),
             None,
         )
+        self.assertEqual(window.guidance_label.text(), "追加のお題を覚えてください")
         self.assertTrue(window.prompt_name_label.isVisible())
         self.assertEqual(window.prompt_name_label.text(), "2本指")
+        self.assertTrue(window.prompt_finger_label.isVisible())
+        self.assertEqual(window.prompt_finger_label.text(), "人差し指・中指")
+        self.assertTrue(window.prompt_note_label.isVisible())
+        self.assertIn("追加されたお題だけを表示", window.prompt_note_label.text())
         self.assertTrue(window.prompt_image_label.isVisible())
-        self.assertIn("お題数: 4", window.progress_label.text())
-        self.assertIn("4 / 4", window.progress_label.text())
-        self.assertIn("3", window.result_label.text())
+        self.assertEqual(window.progress_label.text(), "提示：4 / 4")
+        self.assertEqual(window.result_label.text(), "3")
         self.assertTrue(window.remaining_time_label.isHidden())
 
-        # Round 2 回答中: 先頭 (1 / 4 問目) から全4個を制限時間 12.0 秒で回答
+        # Round 2 回答中: 先頭 (1 / 4) から全4個を制限時間 12.0 秒で回答
         window.render(
             self._make_snapshot(
                 phase=GamePhase.ANSWERING,
@@ -717,12 +791,137 @@ class TestGameWindowRender(unittest.TestCase):
             None,
         )
         self.assertTrue(window.prompt_name_label.isHidden())
+        self.assertTrue(window.prompt_finger_label.isHidden())
         self.assertTrue(window.prompt_image_label.isHidden())
-        self.assertIn("お題数: 4", window.progress_label.text())
-        self.assertIn("1 / 4 問目", window.progress_label.text())
+        self.assertEqual(window.prompt_hint_label.text(), "覚えた順番で回答してください")
+        self.assertEqual(window.progress_label.text(), "回答：1 / 4")
         self.assertTrue(window.remaining_time_label.isVisible())
         self.assertIn("12.0", window.remaining_time_label.text())
         self.assertEqual(window.remaining_time_bar.value(), 1000)
+
+    def test_req_001_to_007_layout_positions_wordwrap_and_no_overlap(self) -> None:
+        """REQ-001〜REQ-007 / DES-015, DES-016: 最小サイズで各領域が仕様どおり配置され重なりや文字切れ対策があることを確認する。"""
+        from PyQt5.QtCore import QPoint, QRect
+
+        window = self._create_window(assets_dir=ASSETS_IMAGES_DIR)
+        self.assertGreaterEqual(window.minimumWidth(), 1000)
+        self.assertGreaterEqual(window.minimumHeight(), 700)
+        window.resize(window.minimumSize())
+        window.show()
+        self.app.processEvents()
+
+        # 折り返し設定の確認
+        for wrapped_label in (
+            window.guidance_label,
+            window.guidance_sub_label,
+            window.error_label,
+            window.progress_label,
+            window.prompt_name_label,
+            window.prompt_finger_label,
+            window.prompt_note_label,
+            window.prompt_hint_label,
+        ):
+            self.assertTrue(wrapped_label.wordWrap(), f"{wrapped_label.objectName()} に wordWrap が必要です")
+
+        def _rect_in_window(widget) -> QRect:
+            top_left = widget.mapTo(window, QPoint(0, 0))
+            return QRect(top_left, widget.size())
+
+        snapshots = [
+            self._make_snapshot(
+                phase=GamePhase.SHOWING_PROMPT,
+                prompts_count=4,
+                current_prompt=GestureType.THREE,
+                current_prompt_index=3,
+                score=3,
+            ),
+            self._make_snapshot(
+                phase=GamePhase.PROMPT_BLANK,
+                prompts_count=3,
+                current_prompt_index=0,
+                score=0,
+            ),
+            self._make_snapshot(
+                phase=GamePhase.ANSWERING,
+                prompts_count=4,
+                answer_index=0,
+                remaining_time=12.0,
+                total_time_limit=12.0,
+                score=3,
+            ),
+            self._make_snapshot(
+                phase=GamePhase.COOLDOWN,
+                prompts_count=4,
+                answer_index=1,
+                remaining_time=11.0,
+                total_time_limit=12.0,
+                score=3,
+            ),
+            self._make_snapshot(
+                phase=GamePhase.CAMERA_ERROR,
+                error_message="カメラを使用できません。接続・権限を確認して Q キーで終了してください。",
+            ),
+        ]
+
+        prompt_rects: list[QRect] = []
+        for snap in snapshots:
+            with self.subTest(phase=snap.phase):
+                window.render(snap, None)
+                self.app.processEvents()
+
+                score_rect = _rect_in_window(window.score_frame)
+                banner_rect = _rect_in_window(window.status_banner_frame)
+                progress_rect = _rect_in_window(window.progress_frame)
+                camera_rect = _rect_in_window(window.camera_label)
+                prompt_rect = _rect_in_window(window.prompt_frame)
+                time_rect = _rect_in_window(window.time_frame)
+                shortcut_rect = _rect_in_window(window.shortcut_label)
+
+                # 上段: 左(スコア) < 中央(状態バナー) < 右(進行)
+                self.assertLess(score_rect.right(), banner_rect.left())
+                self.assertLess(banner_rect.right(), progress_rect.left())
+                self.assertFalse(score_rect.intersects(banner_rect))
+                self.assertFalse(banner_rect.intersects(progress_rect))
+
+                # 中段: 上段より下で、左(カメラ) < 右(お題ボックス)
+                header_bottom = max(score_rect.bottom(), banner_rect.bottom(), progress_rect.bottom())
+                self.assertLess(header_bottom, camera_rect.top())
+                self.assertLess(header_bottom, prompt_rect.top())
+                self.assertLess(camera_rect.right(), prompt_rect.left())
+                self.assertFalse(camera_rect.intersects(prompt_rect))
+                self.assertGreaterEqual(camera_rect.width(), 640)
+                self.assertGreaterEqual(camera_rect.height(), 480)
+                self.assertTrue(window.prompt_frame.isVisible())
+
+                # 下部・最下部: 中段 < 残り時間 < 操作案内
+                center_bottom = max(camera_rect.bottom(), prompt_rect.bottom())
+                self.assertLess(center_bottom, time_rect.top())
+                self.assertLess(time_rect.bottom(), shortcut_rect.top())
+
+                if snap.phase in (
+                    GamePhase.SHOWING_PROMPT,
+                    GamePhase.PROMPT_BLANK,
+                    GamePhase.ANSWERING,
+                    GamePhase.COOLDOWN,
+                ):
+                    prompt_rects.append(prompt_rect)
+
+                if snap.phase == GamePhase.SHOWING_PROMPT:
+                    img_rect = _rect_in_window(window.prompt_image_label)
+                    name_rect = _rect_in_window(window.prompt_name_label)
+                    finger_rect = _rect_in_window(window.prompt_finger_label)
+                    self.assertFalse(img_rect.intersects(name_rect))
+                    self.assertFalse(img_rect.intersects(finger_rect))
+                    self.assertFalse(name_rect.intersects(finger_rect))
+                    self.assertTrue(prompt_rect.contains(img_rect))
+                    self.assertTrue(prompt_rect.contains(name_rect))
+                    self.assertTrue(prompt_rect.contains(finger_rect))
+
+        # お題提示〜回答中〜受付停止中でのお題ボックスの配置・枠サイズが大きく崩れず維持されること
+        self.assertEqual(len(prompt_rects), 4)
+        base_rect = prompt_rects[0]
+        for other_rect in prompt_rects[1:]:
+            self.assertEqual(other_rect, base_rect)
 
 
 if __name__ == "__main__":
